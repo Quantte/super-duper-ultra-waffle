@@ -1,0 +1,18 @@
+#!/usr/bin/env sh
+set -eu
+
+ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+INSTALL_DIR="${SECRETSTORE_CLI_HOME:-$HOME/.local/share/secretstore-cli}"
+BIN_DIR="${SECRETSTORE_BIN_DIR:-$HOME/.local/bin}"
+
+mkdir -p "$INSTALL_DIR" "$BIN_DIR"
+
+python3 -m venv "$INSTALL_DIR/.venv"
+"$INSTALL_DIR/.venv/bin/python" -m pip install --upgrade pip
+"$INSTALL_DIR/.venv/bin/pip" install "$ROOT_DIR"
+
+ln -sf "$INSTALL_DIR/.venv/bin/secretstore" "$BIN_DIR/secretstore"
+
+printf 'Installed secretstore CLI to %s/secretstore\n' "$BIN_DIR"
+printf 'Make sure %s is on your PATH.\n' "$BIN_DIR"
+

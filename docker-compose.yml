@@ -1,0 +1,59 @@
+services:
+  frontend:
+    build:
+      context: ./frontend
+    depends_on:
+      - backend
+    ports:
+      - "3000:80"
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    environment:
+      SECRETSTORE_DATABASE_URL: ${SECRETSTORE_DATABASE_URL}
+      SECRETSTORE_ENCRYPTION_SECRET: ${SECRETSTORE_ENCRYPTION_SECRET}
+      SECRETSTORE_MAIL_ENABLED: ${SECRETSTORE_MAIL_ENABLED}
+      SECRETSTORE_MAIL_HOST: ${SECRETSTORE_MAIL_HOST}
+      SECRETSTORE_MAIL_PORT: ${SECRETSTORE_MAIL_PORT}
+      SECRETSTORE_MAIL_FROM_EMAIL: ${SECRETSTORE_MAIL_FROM_EMAIL}
+      SECRETSTORE_MAIL_FROM_NAME: ${SECRETSTORE_MAIL_FROM_NAME}
+    command: >
+      sh -c "alembic upgrade head &&
+      uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U secretstore -d secretstore"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  mailpit:
+    image: axllent/mailpit:v1.22
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

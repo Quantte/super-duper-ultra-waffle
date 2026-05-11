@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" role="img" aria-label="Abstract vault door">
+  <rect width="1200" height="800" fill="#eef2f5"/>
+  <rect x="72" y="80" width="1056" height="640" rx="28" fill="#dce4ea"/>
+  <circle cx="600" cy="400" r="224" fill="#f8fafb" stroke="#aeb9c6" stroke-width="16"/>
+  <circle cx="600" cy="400" r="138" fill="#e8eef2" stroke="#bcc6d1" stroke-width="10"/>
+  <circle cx="600" cy="400" r="42" fill="#172033"/>
+  <g stroke="#172033" stroke-width="20" stroke-linecap="round" opacity="0.72">
+    <path d="M600 400L600 250"/>
+    <path d="M600 400L730 475"/>
+    <path d="M600 400L470 475"/>
+  </g>
+  <g fill="#ffffff" opacity="0.7">
+    <circle cx="452" cy="252" r="15"/>
+    <circle cx="748" cy="252" r="15"/>
+    <circle cx="452" cy="548" r="15"/>
+    <circle cx="748" cy="548" r="15"/>
+  </g>
+</svg>
+
