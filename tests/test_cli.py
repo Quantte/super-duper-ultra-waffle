@@ -5,10 +5,10 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from app.cli.main import app
-from app.cli.client import request_json, request_url, sync_environment, write_secrets
-from app.cli.docker_compose import inject_compose
-from app.cli.envfile import parse_env, render_env
+from secretstore_cli.client import request_json, request_url, sync_environment, write_secrets
+from secretstore_cli.docker_compose import inject_compose
+from secretstore_cli.envfile import parse_env, render_env
+from secretstore_cli.main import app
 
 
 def test_cli_help_describes_commands_and_options() -> None:

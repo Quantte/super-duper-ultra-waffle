@@ -1,2 +1,0 @@
-[console_scripts]
-secretstore = app.cli.main:main

@@ -5,7 +5,7 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
-from app.cli.client import (
+from secretstore_cli.client import (
     fetch_secrets,
     list_environments,
     list_projects,
@@ -14,8 +14,8 @@ from app.cli.client import (
     sync_environment,
     write_secrets,
 )
-from app.cli.docker_compose import inject_compose
-from app.cli.envfile import parse_env, render_env
+from secretstore_cli.docker_compose import inject_compose
+from secretstore_cli.envfile import parse_env, render_env
 
 app = typer.Typer(
     no_args_is_help=True,
