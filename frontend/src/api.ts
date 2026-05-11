@@ -35,6 +35,7 @@ export type SecretRevision = {
 
 export type Commit = {
   id: string;
+  short_id: string;
   environment: string;
   actor_email: string;
   message: string;
@@ -42,10 +43,72 @@ export type Commit = {
   changed_keys: string[];
 };
 
+export type CommitChange = {
+  key: string;
+  action: "create" | "update" | "delete";
+  version: number;
+  before_value: string | null;
+  after_value: string | null;
+};
+
+export type CommitDetail = Commit & {
+  changes: CommitChange[];
+};
+
+export type ImportPreviewRow = {
+  key: string;
+  status: "new" | "changed" | "unchanged";
+  current_value: string | null;
+  next_value: string;
+};
+
+export type ImportPreview = {
+  rows: ImportPreviewRow[];
+  new_count: number;
+  changed_count: number;
+  unchanged_count: number;
+};
+
+export type CompareRow = {
+  key: string;
+  status: "missing_source" | "missing_target" | "same" | "different";
+  source_value: string | null;
+  target_value: string | null;
+  required: boolean;
+};
+
+export type EnvironmentCompare = {
+  source: string;
+  target: string;
+  rows: CompareRow[];
+  missing_required_source: string[];
+  missing_required_target: string[];
+};
+
+export type EnvironmentSyncMode = "missing" | "changed" | "all";
+
 export type Member = {
   user_id: string;
   email: string;
   role: "owner" | "admin" | "developer" | "viewer" | "guest";
+};
+
+export type ProjectInvitation = {
+  id: string;
+  email: string;
+  role: Member["role"];
+  created_at: string;
+  expires_at: string;
+  accepted_at: string | null;
+  revoked_at: string | null;
+};
+
+export type ProjectInvitationCreated = {
+  id: string;
+  email: string;
+  role: Member["role"];
+  token: string;
+  expires_at: string;
 };
 
 export type User = {
@@ -54,6 +117,40 @@ export type User = {
   username: string | null;
   first_name: string | null;
   last_name: string | null;
+};
+
+export type RequiredSecret = {
+  id: string;
+  key: string;
+  description: string | null;
+  created_at: string;
+};
+
+export type AuditEvent = {
+  id: string;
+  actor_email: string | null;
+  action: string;
+  target_type: string;
+  target: string;
+  detail: string | null;
+  created_at: string;
+};
+
+export type PersonalToken = {
+  id: string;
+  name: string;
+  kind: string;
+  expires_at: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+};
+
+export type PersonalTokenCreated = {
+  id: string;
+  name: string;
+  token: string;
+  expires_at: string;
 };
 
 export class ApiError extends Error {
@@ -121,6 +218,16 @@ export const client = {
       method: "POST",
       body: JSON.stringify({ email, password }),
     }),
+  requestPasswordReset: (email: string) =>
+    api<void>("/auth/password-reset", null, {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  confirmPasswordReset: (resetToken: string, newPassword: string) =>
+    api<void>("/auth/password-reset/confirm", null, {
+      method: "POST",
+      body: JSON.stringify({ token: resetToken, new_password: newPassword }),
+    }),
   me: (token: string) => api<User>("/auth/me", token),
   updateEmail: (token: string, body: { email: string; password: string }) =>
     api<User>("/auth/me/email", token, {
@@ -143,15 +250,33 @@ export const client = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
+  tokens: (token: string) => api<PersonalToken[]>("/auth/tokens", token),
+  createToken: (token: string, body: { name: string; expires_in_days: number }) =>
+    api<PersonalTokenCreated>("/auth/tokens", token, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  revokeToken: (token: string, tokenId: string) =>
+    api<void>(`/auth/tokens/${tokenId}`, token, {
+      method: "DELETE",
+    }),
   projects: (token: string) => api<Project[]>("/projects", token),
   createProject: (token: string, body: { name: string; slug: string; description?: string }) =>
     api<Project>("/projects", token, { method: "POST", body: JSON.stringify(body) }),
+  deleteProject: (token: string, project: string) =>
+    api<void>(`/projects/${project}`, token, {
+      method: "DELETE",
+    }),
   environments: (token: string, project: string) =>
     api<Environment[]>(`/projects/${project}/environments`, token),
   createEnvironment: (token: string, project: string, body: { name: string; slug: string }) =>
     api<Environment>(`/projects/${project}/environments`, token, {
       method: "POST",
       body: JSON.stringify(body),
+    }),
+  deleteEnvironment: (token: string, project: string, env: string) =>
+    api<void>(`/projects/${project}/environments/${env}`, token, {
+      method: "DELETE",
     }),
   secrets: (token: string, project: string, env: string) =>
     api<Secret[]>(`/projects/${project}/environments/${env}/secrets`, token),
@@ -175,6 +300,29 @@ export const client = {
       method: "PUT",
       body: JSON.stringify(body),
     }),
+  importPreview: (
+    token: string,
+    project: string,
+    env: string,
+    body: { secrets: Array<{ key: string; value: string }> },
+  ) =>
+    api<ImportPreview>(`/projects/${project}/environments/${env}/secrets/import-preview`, token, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  compareEnvironments: (token: string, project: string, source: string, target: string) =>
+    api<EnvironmentCompare>(`/projects/${project}/environments/${source}/compare/${target}`, token),
+  syncEnvironment: (
+    token: string,
+    project: string,
+    source: string,
+    target: string,
+    body: { mode: EnvironmentSyncMode; message?: string },
+  ) =>
+    api<Commit>(`/projects/${project}/environments/${source}/sync/${target}`, token, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   deleteSecret: (token: string, project: string, env: string, key: string) =>
     api<void>(`/projects/${project}/environments/${env}/secrets/${key}`, token, {
       method: "DELETE",
@@ -186,15 +334,57 @@ export const client = {
     ),
   commits: (token: string, project: string, env?: string) =>
     api<Commit[]>(`/projects/${project}/commits${env ? `?env=${env}` : ""}`, token),
+  commit: (token: string, project: string, commitId: string) =>
+    api<CommitDetail>(`/projects/${project}/commits/${commitId}`, token),
+  revertCommit: (token: string, project: string, commitId: string) =>
+    api<Commit>(`/projects/${project}/commits/${commitId}/revert`, token, {
+      method: "POST",
+    }),
   members: (token: string, project: string) => api<Member[]>(`/projects/${project}/members`, token),
   upsertMember: (token: string, project: string, body: { email: string; role: Member["role"] }) =>
     api<Member>(`/projects/${project}/members`, token, {
       method: "PUT",
       body: JSON.stringify(body),
     }),
+  invitations: (token: string, project: string) =>
+    api<ProjectInvitation[]>(`/projects/${project}/invitations`, token),
+  createInvitation: (
+    token: string,
+    project: string,
+    body: { email: string; role: Member["role"] },
+  ) =>
+    api<ProjectInvitationCreated>(`/projects/${project}/invitations`, token, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  revokeInvitation: (token: string, project: string, invitationId: string) =>
+    api<void>(`/projects/${project}/invitations/${invitationId}`, token, {
+      method: "DELETE",
+    }),
+  acceptInvitation: (token: string, inviteToken: string) =>
+    api<Project>(`/projects/invitations/${inviteToken}/accept`, token, {
+      method: "POST",
+    }),
   removeMember: (token: string, project: string, body: { user_id: string; email: string }) =>
     api<{ user_id: string; email: string }>(`/projects/${project}/members`, token, {
       method: "DELETE",
       body: JSON.stringify(body),
     }),
+  requiredSecrets: (token: string, project: string) =>
+    api<RequiredSecret[]>(`/projects/${project}/required-secrets`, token),
+  upsertRequiredSecret: (
+    token: string,
+    project: string,
+    body: { key: string; description?: string | null },
+  ) =>
+    api<RequiredSecret>(`/projects/${project}/required-secrets`, token, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteRequiredSecret: (token: string, project: string, key: string) =>
+    api<void>(`/projects/${project}/required-secrets/${encodeURIComponent(key)}`, token, {
+      method: "DELETE",
+    }),
+  auditEvents: (token: string, project: string) =>
+    api<AuditEvent[]>(`/projects/${project}/audit`, token),
 };

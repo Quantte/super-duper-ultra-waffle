@@ -20,6 +20,7 @@ class ProjectResponse(BaseModel):
     name: str
     slug: str
     description: str | None
+    role: ProjectRole
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -57,3 +58,52 @@ class MemberResponse(BaseModel):
 class MemberRemove(BaseModel):
     user_id: str
     email: str
+
+
+class InvitationCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    role: ProjectRole
+
+
+class InvitationCreated(BaseModel):
+    id: str
+    email: str
+    role: ProjectRole
+    token: str
+    expires_at: datetime
+
+
+class InvitationResponse(BaseModel):
+    id: str
+    email: str
+    role: ProjectRole
+    created_at: datetime
+    expires_at: datetime
+    accepted_at: datetime | None
+    revoked_at: datetime | None
+
+    model_config = {"from_attributes": True}
+
+
+class RequiredSecretUpsert(BaseModel):
+    key: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=180)
+    description: str | None = Field(default=None, max_length=500)
+
+
+class RequiredSecretResponse(BaseModel):
+    id: str
+    key: str
+    description: str | None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class AuditEventResponse(BaseModel):
+    id: str
+    actor_email: str | None
+    action: str
+    target_type: str
+    target: str
+    detail: str | None
+    created_at: datetime

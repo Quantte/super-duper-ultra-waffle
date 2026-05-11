@@ -34,6 +34,15 @@ class Project(Base):
         "Environment", back_populates="project", cascade="all, delete-orphan"
     )
     commits = relationship("SecretCommit", back_populates="project", cascade="all, delete-orphan")
+    audit_events = relationship(
+        "AuditEvent", back_populates="project", cascade="all, delete-orphan"
+    )
+    required_secrets = relationship(
+        "RequiredSecret", back_populates="project", cascade="all, delete-orphan"
+    )
+    invitations = relationship(
+        "ProjectInvitation", back_populates="project", cascade="all, delete-orphan"
+    )
 
 
 class ProjectMember(Base):
@@ -52,3 +61,28 @@ class ProjectMember(Base):
 
     project = relationship("Project", back_populates="members")
     user = relationship("User", back_populates="memberships")
+
+
+class ProjectInvitation(Base):
+    __tablename__ = "project_invitations"
+    __table_args__ = (
+        UniqueConstraint("project_id", "email", "revoked_at", name="uq_project_invite_pending"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
+    role: Mapped[ProjectRole] = mapped_column(Enum(ProjectRole), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    created_by_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    project = relationship("Project", back_populates="invitations")
+    created_by = relationship("User")

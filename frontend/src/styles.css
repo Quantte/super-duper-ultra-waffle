@@ -76,6 +76,14 @@ button {
   gap: 12px;
 }
 
+.auth-links {
+    display: grid;
+}
+
+.auth-field-spacer {
+  min-height: 57px;
+}
+
 label {
   display: grid;
   gap: 6px;
@@ -231,6 +239,13 @@ select:focus {
   gap: 5px;
 }
 
+.nav-row-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  border-radius: 7px;
+}
+
 .nav-row {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) 16px;
@@ -244,13 +259,29 @@ select:focus {
   text-align: left;
 }
 
+.row-delete-button {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(4px);
+  transition:
+    opacity 150ms ease,
+    transform 150ms ease;
+}
+
+.nav-row-wrap:hover .row-delete-button,
+.nav-row-wrap:focus-within .row-delete-button {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(0);
+}
+
 .nav-row span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.nav-row.active,
+.nav-row-wrap.active .nav-row,
 .nav-row:hover {
   color: #151922;
   background: #eef2f5;
@@ -292,10 +323,21 @@ select:focus {
   font-weight: 780;
 }
 
+.danger-button.small {
+  min-height: 34px;
+  padding: 0 11px;
+}
+
 .env-tabs {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.env-pill-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
 }
 
 .pill {
@@ -311,6 +353,31 @@ select:focus {
 .pill.active {
   color: #ffffff;
   background: #172033;
+}
+
+.env-pill-wrap:has(.env-delete-button) .pill {
+  padding-right: 25px;
+}
+
+.env-delete-button {
+  position: absolute;
+  right: 5px;
+  display: grid;
+  width: 17px;
+  height: 17px;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  color: #6b3440;
+  background: rgba(255, 255, 255, 0.72);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.env-pill-wrap:hover .env-delete-button,
+.env-pill-wrap:focus-within .env-delete-button {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .sidebar-footer {
@@ -436,6 +503,105 @@ select:focus {
   background: #e4e9ee;
 }
 
+
+
+.settings-summary,
+.settings-list {
+  display: grid;
+  gap: 10px;
+}
+
+.settings-summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.settings-summary div,
+.settings-row,
+.danger-zone {
+  border: 1px solid #ebeff3;
+  border-radius: 8px;
+  background: #fbfcfd;
+}
+
+.settings-summary div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.settings-summary span,
+.settings-row span,
+.danger-zone p {
+  color: #737e8d;
+  font-size: 12px;
+}
+
+.settings-summary strong,
+.settings-summary code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compact-settings-form {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.7fr) auto;
+  align-items: end;
+  margin-bottom: 12px;
+}
+
+.settings-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+}
+
+.compare-row {
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 0.7fr) minmax(120px, 0.7fr);
+}
+
+.settings-row div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-row strong,
+.settings-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.danger-zone {
+  display: grid;
+  gap: 12px;
+  padding: 13px;
+}
+
+.danger-zone p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.token-secret-box {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.token-secret-box code {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.token-list {
+  margin-top: 12px;
+}
+
 .split-title {
   justify-content: space-between;
 }
@@ -450,14 +616,30 @@ select:focus {
 .toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 12px;
   border-bottom: 1px solid #edf0f3;
 }
 
+.toolbar-input {
+  width: min(280px, 100%);
+}
+
+.compact-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+}
+
 .toolbar-actions {
   flex-shrink: 0;
+}
+
+.form-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .search-box {
@@ -678,10 +860,15 @@ code {
 
 .commit-row {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
+  grid-template-columns: 24px minmax(0, 1fr) auto;
   align-items: start;
   gap: 12px;
   padding: 13px;
+}
+
+.commit-row.active {
+  border-color: #b8c6d4;
+  background: #f4f7fa;
 }
 
 .commit-row span,
@@ -706,6 +893,67 @@ code {
   flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
+}
+
+.commit-actions {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.commit-detail-head,
+.commit-change-list {
+  display: grid;
+  gap: 10px;
+}
+
+.commit-detail-head {
+  margin-bottom: 14px;
+}
+
+.commit-detail-head span {
+  color: #737e8d;
+  font-size: 12px;
+}
+
+.commit-detail-head code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commit-change-row {
+  display: grid;
+  gap: 9px;
+  padding: 11px;
+  border: 1px solid #ebeff3;
+  border-radius: 8px;
+  background: #fbfcfd;
+}
+
+.diff-grid {
+  display: grid;
+  gap: 6px;
+}
+
+.diff-old,
+.diff-new {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-old {
+  color: #8f3434;
+  background: #fff0f0;
+}
+
+.diff-new {
+  color: #28634a;
+  background: #edf8f2;
 }
 
 .commit-key-list code {
@@ -842,6 +1090,11 @@ code {
   }
 
   .content-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-summary,
+  .compact-settings-form {
     grid-template-columns: 1fr;
   }
 
@@ -982,7 +1235,7 @@ select:focus {
   color: #748297;
 }
 
-.nav-row.active,
+.nav-row-wrap.active .nav-row,
 .nav-row:hover,
 .tab.active,
 .icon-button:hover,
@@ -1001,7 +1254,11 @@ select:focus {
 .pill,
 .timeline-row,
 .commit-row,
+.commit-change-row,
 .member-row,
+.settings-summary div,
+.settings-row,
+.danger-zone,
 .preview-row {
   border-color: #263140;
   background: #0f151e;
@@ -1034,6 +1291,12 @@ select:focus {
   background: #263140;
 }
 
+.settings-summary span,
+.settings-row span,
+.danger-zone p {
+  color: #748297;
+}
+
 .secret-row {
   border-bottom-color: #202a38;
   color: #e6edf5;
@@ -1048,6 +1311,11 @@ code {
   border-color: #2d394a;
   background: rgba(17, 24, 33, 0.98);
   box-shadow: -14px 0 24px rgba(17, 24, 33, 0.92);
+}
+
+.env-delete-button {
+  color: #ffb8b8;
+  background: rgba(42, 20, 24, 0.86);
 }
 
 .icon-button.danger:hover {
@@ -1072,6 +1340,25 @@ code {
 
 .timeline-row p {
   color: #d5dde8;
+}
+
+.commit-row.active {
+  border-color: #3a4a5e;
+  background: #17202c;
+}
+
+.commit-detail-head span {
+  color: #748297;
+}
+
+.diff-old {
+  color: #ffb8b8;
+  background: #2a1418;
+}
+
+.diff-new {
+  color: #a7f3ca;
+  background: #112419;
 }
 
 .status-dot {

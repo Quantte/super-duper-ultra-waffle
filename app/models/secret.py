@@ -32,7 +32,7 @@ class SecretCommit(Base):
     )
 
     project = relationship("Project", back_populates="commits")
-    environment = relationship("Environment")
+    environment = relationship("Environment", back_populates="commits")
     actor = relationship("User")
     revisions = relationship(
         "SecretRevision", back_populates="commit", cascade="all, delete-orphan"

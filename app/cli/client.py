@@ -32,6 +32,10 @@ def server_url(server: str | None = None) -> str:
     return value.rstrip("/")
 
 
+def request_url(server: str | None, path: str) -> str:
+    return f"{server_url(server)}/{path.lstrip('/')}"
+
+
 def access_token(token: str | None = None) -> str:
     value = token or os.environ.get("SECRETSTORE_TOKEN") or load_config().get("token")
     if not value:
@@ -49,8 +53,8 @@ def request_json(
 ) -> Any:
     headers = {"Authorization": f"Bearer {access_token(token)}"} if path != "/auth/login" else {}
     try:
-        with httpx.Client(base_url=server_url(server), timeout=30.0, headers=headers) as client:
-            response = client.request(method, path, json=json_body)
+        with httpx.Client(timeout=30.0, headers=headers) as client:
+            response = client.request(method, request_url(server, path), json=json_body)
     except httpx.RequestError as exc:
         raise click.ClickException(f"Could not reach SecretStore server: {exc}") from exc
     if response.status_code >= 400:
@@ -80,3 +84,60 @@ def fetch_secrets(project: str, env: str, server: str | None, token: str | None)
         token=token,
     )
     return {row["key"]: row["value"] for row in rows}
+
+
+def list_projects(server: str | None, token: str | None) -> list[dict[str, Any]]:
+    return request_json("GET", "/projects", server=server, token=token)
+
+
+def list_environments(project: str, server: str | None, token: str | None) -> list[dict[str, Any]]:
+    project_slug = quote(project, safe="")
+    return request_json(
+        "GET",
+        f"/projects/{project_slug}/environments",
+        server=server,
+        token=token,
+    )
+
+
+def write_secrets(
+    project: str,
+    env: str,
+    secrets: dict[str, str],
+    message: str | None,
+    server: str | None,
+    token: str | None,
+) -> list[dict[str, Any]]:
+    project_slug = quote(project, safe="")
+    env_slug = quote(env, safe="")
+    return request_json(
+        "PUT",
+        f"/projects/{project_slug}/environments/{env_slug}/secrets/bulk",
+        server=server,
+        token=token,
+        json_body={
+            "message": message,
+            "secrets": [{"key": key, "value": value} for key, value in secrets.items()],
+        },
+    )
+
+
+def sync_environment(
+    project: str,
+    source: str,
+    target: str,
+    mode: str,
+    message: str | None,
+    server: str | None,
+    token: str | None,
+) -> dict[str, Any]:
+    project_slug = quote(project, safe="")
+    source_slug = quote(source, safe="")
+    target_slug = quote(target, safe="")
+    return request_json(
+        "POST",
+        f"/projects/{project_slug}/environments/{source_slug}/sync/{target_slug}",
+        server=server,
+        token=token,
+        json_body={"mode": mode, "message": message},
+    )

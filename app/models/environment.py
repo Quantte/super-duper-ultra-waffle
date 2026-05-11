@@ -24,3 +24,6 @@ class Environment(Base):
 
     project = relationship("Project", back_populates="environments")
     secrets = relationship("Secret", back_populates="environment", cascade="all, delete-orphan")
+    commits = relationship(
+        "SecretCommit", back_populates="environment", cascade="all, delete-orphan"
+    )

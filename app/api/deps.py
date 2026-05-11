@@ -28,11 +28,13 @@ def get_current_user(
         )
 
     now = datetime.now(UTC) if token.expires_at.tzinfo is not None else utcnow()
-    if token.expires_at <= now:
+    if token.revoked_at is not None or token.expires_at <= now:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token"
         )
 
+    token.last_used_at = utcnow()
+    db.commit()
     return token.user
 
 

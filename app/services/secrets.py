@@ -145,3 +145,67 @@ def delete_secret(db: Session, secret: Secret, actor: User, message: str | None 
     )
     secret.deleted_at = utcnow()
     secret.updated_at = utcnow()
+
+
+def write_secret_changes(
+    db: Session,
+    environment: Environment,
+    actor: User,
+    changes: dict[str, str | None],
+    message: str,
+) -> list[Secret]:
+    commit = SecretCommit(
+        project_id=environment.project_id,
+        environment_id=environment.id,
+        actor_id=actor.id,
+        message=message,
+    )
+    db.add(commit)
+    db.flush()
+
+    changed: list[Secret] = []
+    for key, value in sorted(changes.items()):
+        secret = db.scalar(
+            select(Secret).where(Secret.environment_id == environment.id, Secret.key == key)
+        )
+        if secret is None:
+            if value is None:
+                continue
+            secret = Secret(
+                project_id=environment.project_id, environment_id=environment.id, key=key
+            )
+            db.add(secret)
+            db.flush()
+
+        current = latest_revision(db, secret)
+        next_version = 1 if current is None else current.version + 1
+        if value is None:
+            action = SecretRevisionAction.delete
+            encrypted_value = None
+            value_fingerprint = None
+            secret.deleted_at = utcnow()
+        else:
+            action = (
+                SecretRevisionAction.create
+                if current is None or secret.deleted_at is not None
+                else SecretRevisionAction.update
+            )
+            encrypted_value = encrypt_secret(value)
+            value_fingerprint = secret_fingerprint(value)
+            secret.deleted_at = None
+
+        db.add(
+            SecretRevision(
+                secret_id=secret.id,
+                commit_id=commit.id,
+                actor_id=actor.id,
+                version=next_version,
+                action=action,
+                encrypted_value=encrypted_value,
+                value_fingerprint=value_fingerprint,
+            )
+        )
+        secret.updated_at = utcnow()
+        changed.append(secret)
+
+    return changed

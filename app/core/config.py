@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./secretstore.db"
     encryption_secret: str = "change-me-before-production"
     access_token_ttl_minutes: int = 60 * 24 * 30
+    app_base_url: str = "http://localhost:3000"
     mail_enabled: bool = False
     mail_host: str = "localhost"
     mail_port: int = 1025

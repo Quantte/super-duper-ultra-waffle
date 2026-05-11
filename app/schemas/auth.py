@@ -1,4 +1,5 @@
 from pydantic import BaseModel, EmailStr, Field
+from datetime import datetime
 
 
 class RegisterRequest(BaseModel):
@@ -30,6 +31,37 @@ class ProfileUpdateRequest(BaseModel):
 class PasswordUpdateRequest(BaseModel):
     current_password: str
     new_password: str = Field(min_length=8)
+
+
+class PasswordResetRequest(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str = Field(min_length=16)
+    new_password: str = Field(min_length=8)
+
+
+class PersonalTokenCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    expires_in_days: int = Field(default=90, ge=1, le=3650)
+
+
+class PersonalTokenCreated(BaseModel):
+    id: str
+    name: str
+    token: str
+    expires_at: datetime
+
+
+class PersonalTokenResponse(BaseModel):
+    id: str
+    name: str
+    kind: str
+    expires_at: datetime
+    created_at: datetime
+    last_used_at: datetime | None
+    revoked_at: datetime | None
 
 
 class UserResponse(BaseModel):

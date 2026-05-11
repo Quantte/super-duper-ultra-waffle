@@ -12,6 +12,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Mail,
   Pencil,
   Plus,
   RefreshCw,
@@ -27,10 +28,20 @@ import {
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
+  AuditEvent,
   Commit,
+  CommitDetail,
   Environment,
+  EnvironmentCompare,
+  EnvironmentSyncMode,
+  ImportPreview,
   Member,
+  PersonalToken,
+  PersonalTokenCreated,
   Project,
+  ProjectInvitation,
+  ProjectInvitationCreated,
+  RequiredSecret,
   Secret,
   SecretRevision,
   User,
@@ -38,7 +49,16 @@ import {
 } from "./api";
 import { parseDotenv } from "./dotenv";
 
-type View = "secrets" | "import" | "history" | "commits" | "members" | "settings";
+type View =
+  | "secrets"
+  | "import"
+  | "history"
+  | "commits"
+  | "compare"
+  | "audit"
+  | "members"
+  | "project-settings"
+  | "settings";
 
 type RouteState = {
   project: string;
@@ -49,10 +69,22 @@ type RouteState = {
 
 type PendingRemoval =
   | { type: "secret"; key: string }
-  | { type: "member"; member: Member };
+  | { type: "member"; member: Member }
+  | { type: "environment"; env: Environment }
+  | { type: "project"; project: Project };
 
 const roles: Member["role"][] = ["admin", "developer", "viewer", "guest"];
-const views: View[] = ["secrets", "import", "history", "commits", "members", "settings"];
+const views: View[] = [
+  "secrets",
+  "import",
+  "history",
+  "commits",
+  "compare",
+  "audit",
+  "members",
+  "project-settings",
+  "settings",
+];
 const readSecretRoles = new Set<Member["role"]>(["owner", "admin", "developer", "viewer"]);
 const writeSecretRoles = new Set<Member["role"]>(["owner", "admin", "developer"]);
 const adminRoles = new Set<Member["role"]>(["owner", "admin"]);
@@ -97,12 +129,25 @@ function readRoute(): RouteState {
   if (parts[2] === "members") {
     return { project: parts[1], env: "", secret: "", view: "members" };
   }
+  if (parts[2] === "settings") {
+    return { project: parts[1], env: "", secret: "", view: "project-settings" };
+  }
 
   const env = parts[2] === "envs" ? (parts[3] ?? "") : "";
   const candidate = parts[2] === "envs" ? parts[4] : parts[2];
   const view = views.includes(candidate as View) ? (candidate as View) : "secrets";
   const secret = view === "history" ? (parts[5] ?? "") : "";
   return { project: parts[1], env, secret, view };
+}
+
+function readInvitationToken() {
+  const parts = window.location.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  return parts[0] === "invitations" ? (parts[1] ?? "") : "";
+}
+
+function readPasswordResetToken() {
+  const parts = window.location.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  return parts[0] === "reset-password" ? (parts[1] ?? "") : "";
 }
 
 function pathFor(view: View, project: string, env: string, secret = "") {
@@ -115,6 +160,9 @@ function pathFor(view: View, project: string, env: string, secret = "") {
   if (view === "members") {
     return `/projects/${encodeURIComponent(project)}/members`;
   }
+  if (view === "project-settings") {
+    return `/projects/${encodeURIComponent(project)}/settings`;
+  }
 
   const envPath = env ? `/envs/${encodeURIComponent(env)}` : "";
   const secretPath = view === "history" && secret ? `/${encodeURIComponent(secret)}` : "";
@@ -124,15 +172,31 @@ function pathFor(view: View, project: string, env: string, secret = "") {
 export function App() {
   const initialRoute = useMemo(() => readRoute(), []);
   const [token, setToken] = useState(() => localStorage.getItem("secretstore.token"));
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [resetToken, setResetToken] = useState(() => readPasswordResetToken());
+  const [mode, setMode] = useState<"login" | "register" | "forgot" | "reset">(
+    resetToken ? "reset" : "login",
+  );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [resetMessage, setResetMessage] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [environments, setEnvironments] = useState<Environment[]>([]);
   const [secrets, setSecrets] = useState<Secret[]>([]);
   const [commits, setCommits] = useState<Commit[]>([]);
+  const [selectedCommit, setSelectedCommit] = useState<CommitDetail | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
+  const [invitations, setInvitations] = useState<ProjectInvitation[]>([]);
+  const [createdInvitation, setCreatedInvitation] = useState<ProjectInvitationCreated | null>(null);
+  const [requiredSecrets, setRequiredSecrets] = useState<RequiredSecret[]>([]);
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [personalTokens, setPersonalTokens] = useState<PersonalToken[]>([]);
+  const [createdToken, setCreatedToken] = useState<PersonalTokenCreated | null>(null);
+  const [compareTarget, setCompareTarget] = useState("");
+  const [syncMode, setSyncMode] = useState<EnvironmentSyncMode>("changed");
+  const [syncMessage, setSyncMessage] = useState("");
+  const [environmentCompare, setEnvironmentCompare] = useState<EnvironmentCompare | null>(null);
+  const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
   const [history, setHistory] = useState<SecretRevision[]>([]);
   const [selectedProject, setSelectedProject] = useState<string>(initialRoute.project);
   const [selectedEnv, setSelectedEnv] = useState<string>(initialRoute.env);
@@ -157,8 +221,11 @@ export function App() {
   const [dotenvText, setDotenvText] = useState("");
   const [dotenvMessage, setDotenvMessage] = useState("import dotenv");
   const [importResult, setImportResult] = useState("");
+  const [requiredKey, setRequiredKey] = useState("");
+  const [requiredDescription, setRequiredDescription] = useState("");
   const [memberEmail, setMemberEmail] = useState("");
   const [memberRole, setMemberRole] = useState<Member["role"]>("viewer");
+  const [inviteToken, setInviteToken] = useState(() => readInvitationToken());
   const [pendingRemoval, setPendingRemoval] = useState<PendingRemoval | null>(null);
   const [settingsEmail, setSettingsEmail] = useState("");
   const [settingsUsername, setSettingsUsername] = useState("");
@@ -168,6 +235,8 @@ export function App() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [nextPassword, setNextPassword] = useState("");
   const [settingsMessage, setSettingsMessage] = useState("");
+  const [tokenName, setTokenName] = useState("");
+  const [tokenExpiryDays, setTokenExpiryDays] = useState(90);
 
   const activeProject = projects.find((project) => project.slug === selectedProject);
   const activeEnv = environments.find((environment) => environment.slug === selectedEnv);
@@ -301,6 +370,7 @@ export function App() {
     ]);
     setSecrets(secretRows);
     setCommits(commitRows);
+    setSelectedCommit(null);
     if (!selectedSecret && secretRows.length > 0) {
       setSelectedSecret(secretRows[0].key);
     }
@@ -316,7 +386,13 @@ export function App() {
     const nextEnv = rows.find((row) => row.slug === selectedEnv)?.slug ?? rows[0]?.slug ?? "";
     setSelectedEnv(nextEnv);
     const route = readRoute();
-    if (nextEnv && route.project === project && route.view !== "members" && route.env !== nextEnv) {
+    if (
+      nextEnv &&
+      route.project === project &&
+      route.view !== "members" &&
+      route.view !== "project-settings" &&
+      route.env !== nextEnv
+    ) {
       window.history.replaceState(
         {},
         "",
@@ -395,7 +471,34 @@ export function App() {
 
   useEffect(() => {
     if (view === "members" && token && selectedProject) {
-      guarded(async () => setMembers(await client.members(token, selectedProject)));
+      guarded(async () => {
+        const [nextMembers, nextInvitations] = await Promise.all([
+          client.members(token, selectedProject),
+          client.invitations(token, selectedProject),
+        ]);
+        setMembers(nextMembers);
+        setInvitations(nextInvitations);
+      });
+    }
+    if (view === "settings" && token) {
+      guarded(async () => setPersonalTokens(await client.tokens(token)));
+    }
+    if (view === "project-settings" && token && selectedProject) {
+      guarded(async () => setRequiredSecrets(await client.requiredSecrets(token, selectedProject)));
+    }
+    if (view === "audit" && token && selectedProject) {
+      guarded(async () => setAuditEvents(await client.auditEvents(token, selectedProject)));
+    }
+    if (view === "compare" && token && selectedProject && selectedEnv) {
+      const target = compareTarget || environments.find((env) => env.slug !== selectedEnv)?.slug || "";
+      if (target) {
+        setCompareTarget(target);
+        guarded(async () =>
+          setEnvironmentCompare(
+            await client.compareEnvironments(token, selectedProject, selectedEnv, target),
+          ),
+        );
+      }
     }
     if (view === "history" && token && selectedProject && selectedEnv && selectedSecret) {
       guarded(async () =>
@@ -403,7 +506,7 @@ export function App() {
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, selectedProject, selectedEnv, selectedSecret]);
+  }, [view, selectedProject, selectedEnv, selectedSecret, compareTarget, environments]);
 
   useEffect(() => {
     return () => {
@@ -414,7 +517,22 @@ export function App() {
 
   async function submitAuth(event: FormEvent) {
     event.preventDefault();
+    setResetMessage("");
     await guarded(async () => {
+      if (mode === "forgot") {
+        await client.requestPasswordReset(email);
+        setResetMessage("If that email exists, a reset link was sent.");
+        return;
+      }
+      if (mode === "reset") {
+        await client.confirmPasswordReset(resetToken, password);
+        setPassword("");
+        setResetToken("");
+        setMode("login");
+        window.history.replaceState({}, "", "/");
+        setResetMessage("Password updated. Sign in with the new password.");
+        return;
+      }
       if (mode === "register") {
         await client.register(email, password);
       }
@@ -453,6 +571,46 @@ export function App() {
       setEnvSlug("");
       await loadEnvironments(selectedProject, token);
       navigateTo("secrets", selectedProject, environment.slug, "");
+    });
+  }
+
+  async function removeProject(project: Project) {
+    await guarded(async () => {
+      if (!token) return;
+      await client.deleteProject(token, project.slug);
+      setEnvironments([]);
+      setSecrets([]);
+      setCommits([]);
+      setMembers([]);
+      setHistory([]);
+      setSelectedEnv("");
+      setSelectedSecret("");
+      await hydrateWorkspace(token);
+    });
+  }
+
+  async function removeEnvironment(environment: Environment) {
+    await guarded(async () => {
+      if (!token || !selectedProject) return;
+      await client.deleteEnvironment(token, selectedProject, environment.slug);
+      setSecrets([]);
+      setCommits([]);
+      setHistory([]);
+      setSelectedSecret("");
+      const rows = await client.environments(token, selectedProject);
+      setEnvironments(rows);
+      const preservedEnv =
+        selectedEnv !== environment.slug && rows.some((row) => row.slug === selectedEnv)
+          ? selectedEnv
+          : "";
+      const nextEnv = preservedEnv || rows[0]?.slug || "";
+      setSelectedEnv(nextEnv);
+      if (nextEnv) {
+        await loadEnvironmentData(selectedProject, nextEnv, token);
+        navigateTo("secrets", selectedProject, nextEnv, "");
+      } else {
+        window.history.replaceState({}, "", pathFor("secrets", selectedProject, "", ""));
+      }
     });
   }
 
@@ -518,9 +676,52 @@ export function App() {
         message: dotenvMessage || undefined,
       });
       setDotenvText("");
+      setImportPreview(null);
       setImportResult(`Imported ${changed.length} secrets.`);
       await loadEnvironmentData(selectedProject, selectedEnv, token);
       navigateTo("secrets", selectedProject, selectedEnv, changed[0]?.key ?? selectedSecret);
+    });
+  }
+
+  async function previewDotenv() {
+    if (!token || !selectedProject || !selectedEnv) return;
+    const parsed = parseDotenv(dotenvText);
+    if (parsed.errors.length > 0) {
+      setError(parsed.errors.join("; "));
+      return;
+    }
+    if (parsed.entries.length === 0) {
+      setError("Paste at least one KEY=value line.");
+      return;
+    }
+    await guarded(async () => {
+      setImportPreview(
+        await client.importPreview(token, selectedProject, selectedEnv, {
+          secrets: parsed.entries,
+        }),
+      );
+    });
+  }
+
+  async function upsertRequiredSecret(event: FormEvent) {
+    event.preventDefault();
+    await guarded(async () => {
+      if (!token || !selectedProject) return;
+      await client.upsertRequiredSecret(token, selectedProject, {
+        key: requiredKey,
+        description: requiredDescription || null,
+      });
+      setRequiredKey("");
+      setRequiredDescription("");
+      setRequiredSecrets(await client.requiredSecrets(token, selectedProject));
+    });
+  }
+
+  async function removeRequiredSecret(key: string) {
+    await guarded(async () => {
+      if (!token || !selectedProject) return;
+      await client.deleteRequiredSecret(token, selectedProject, key);
+      setRequiredSecrets(await client.requiredSecrets(token, selectedProject));
     });
   }
 
@@ -536,13 +737,58 @@ export function App() {
     });
   }
 
-  async function upsertMember(event: FormEvent) {
+  async function inviteMember(event: FormEvent) {
     event.preventDefault();
     await guarded(async () => {
       if (!token || !selectedProject) return;
-      await client.upsertMember(token, selectedProject, { email: memberEmail, role: memberRole });
+      const invitation = await client.createInvitation(token, selectedProject, {
+        email: memberEmail,
+        role: memberRole,
+      });
+      setCreatedInvitation(invitation);
       setMemberEmail("");
-      setMembers(await client.members(token, selectedProject));
+      setInvitations(await client.invitations(token, selectedProject));
+    });
+  }
+
+  async function revokeInvitation(invitationId: string) {
+    await guarded(async () => {
+      if (!token || !selectedProject) return;
+      await client.revokeInvitation(token, selectedProject, invitationId);
+      setInvitations(await client.invitations(token, selectedProject));
+    });
+  }
+
+  async function syncEnvironment() {
+    await guarded(async () => {
+      if (!token || !selectedProject || !selectedEnv || !compareTarget) return;
+      const commit = await client.syncEnvironment(
+        token,
+        selectedProject,
+        selectedEnv,
+        compareTarget,
+        {
+          mode: syncMode,
+          message: syncMessage.trim() || undefined,
+        },
+      );
+      setSyncMessage("");
+      setSelectedCommit(await client.commit(token, selectedProject, commit.id));
+      await loadEnvironmentData(selectedProject, selectedEnv, token);
+      setEnvironmentCompare(
+        await client.compareEnvironments(token, selectedProject, selectedEnv, compareTarget),
+      );
+    });
+  }
+
+  async function acceptInvitation() {
+    await guarded(async () => {
+      if (!token || !inviteToken) return;
+      const project = await client.acceptInvitation(token, inviteToken);
+      setInviteToken("");
+      window.history.replaceState({}, "", pathFor("secrets", project.slug, ""));
+      await hydrateWorkspace(token);
+      navigateTo("secrets", project.slug);
     });
   }
 
@@ -591,6 +837,30 @@ export function App() {
     });
   }
 
+  async function createPersonalToken(event: FormEvent) {
+    event.preventDefault();
+    setSettingsMessage("");
+    await guarded(async () => {
+      if (!token) return;
+      const created = await client.createToken(token, {
+        name: tokenName,
+        expires_in_days: tokenExpiryDays,
+      });
+      setCreatedToken(created);
+      setTokenName("");
+      setPersonalTokens(await client.tokens(token));
+      setSettingsMessage("Token created. Copy it now; it will not be shown again.");
+    });
+  }
+
+  async function revokePersonalToken(tokenId: string) {
+    await guarded(async () => {
+      if (!token) return;
+      await client.revokeToken(token, tokenId);
+      setPersonalTokens(await client.tokens(token));
+    });
+  }
+
   async function removeMember(member: Member) {
     await guarded(async () => {
       if (!token || !selectedProject) return;
@@ -599,6 +869,22 @@ export function App() {
         email: member.email,
       });
       setMembers(await client.members(token, selectedProject));
+    });
+  }
+
+  async function openCommit(commit: Commit) {
+    await guarded(async () => {
+      if (!token || !selectedProject) return;
+      setSelectedCommit(await client.commit(token, selectedProject, commit.id));
+    });
+  }
+
+  async function revertCommit(commit: Commit) {
+    await guarded(async () => {
+      if (!token || !selectedProject || !selectedEnv) return;
+      const reverted = await client.revertCommit(token, selectedProject, commit.id);
+      await loadEnvironmentData(selectedProject, selectedEnv, token);
+      setSelectedCommit(await client.commit(token, selectedProject, reverted.id));
     });
   }
 
@@ -612,6 +898,33 @@ export function App() {
     return true;
   }
 
+  function pendingRemovalTitle(removal: PendingRemoval) {
+    if (removal.type === "secret") return "Delete secret?";
+    if (removal.type === "member") return "Remove member?";
+    if (removal.type === "environment") return "Delete environment?";
+    return "Delete project?";
+  }
+
+  function pendingRemovalCopy(removal: PendingRemoval) {
+    if (removal.type === "secret") {
+      return `Secret ${removal.key} will be deleted from ${activeEnv?.slug ?? selectedEnv}. Its history stays available in commits.`;
+    }
+    if (removal.type === "member") {
+      return `${removal.member.email} will lose access to ${activeProject?.name ?? selectedProject}.`;
+    }
+    if (removal.type === "environment") {
+      return `Environment ${removal.env.slug} and all of its secrets, history, and commits will be deleted.`;
+    }
+    return `Project ${removal.project.name} and all environments, secrets, history, commits, and memberships will be deleted.`;
+  }
+
+  function pendingRemovalAction(removal: PendingRemoval) {
+    if (removal.type === "secret") return "Delete secret";
+    if (removal.type === "member") return "Remove member";
+    if (removal.type === "environment") return "Delete environment";
+    return "Delete project";
+  }
+
   async function confirmRemoval() {
     const removal = pendingRemoval;
     if (!removal) {
@@ -621,8 +934,12 @@ export function App() {
     setPendingRemoval(null);
     if (removal.type === "secret") {
       await removeSecret(removal.key);
-    } else {
+    } else if (removal.type === "member") {
       await removeMember(removal.member);
+    } else if (removal.type === "environment") {
+      await removeEnvironment(removal.env);
+    } else {
+      await removeProject(removal.project);
     }
   }
 
@@ -713,39 +1030,71 @@ export function App() {
             <Lock size={22} />
           </div>
           <h1>SecretStore</h1>
+          {inviteToken && (
+            <div className="notice success">Sign in or create an account with the invited email.</div>
+          )}
+          {resetMessage && <div className="notice success">{resetMessage}</div>}
           <form onSubmit={submitAuth} className="auth-form">
-            <label>
-              Email
-              <input
-                autoComplete="email"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                placeholder="you@example.com"
-                inputMode="email"
-                type="text"
-                required
-              />
-            </label>
-            <label>
-              Password
-              <input
-                autoComplete={mode === "login" ? "current-password" : "new-password"}
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder="••••••••"
-                type="password"
-                minLength={8}
-                required
-              />
-            </label>
+            {mode !== "reset" && (
+              <label>
+                Email
+                <input
+                  autoComplete="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="you@example.com"
+                  inputMode="email"
+                  type="text"
+                  required
+                />
+              </label>
+            )}
+            {mode === "forgot" ? (
+              <div className="auth-field-spacer" aria-hidden="true"></div>
+            ) : (
+              <label>
+                {mode === "reset" ? "New password" : "Password"}
+                <input
+                  autoComplete={mode === "login" ? "current-password" : "new-password"}
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="••••••••"
+                  type="password"
+                  minLength={8}
+                  required
+                />
+              </label>
+            )}
             {error && <div className="notice error">{error}</div>}
             <button className="primary" disabled={busy}>
-              {busy ? "Working..." : mode === "login" ? "Sign in" : "Create account"}
+              {busy
+                ? "Working..."
+                : mode === "login"
+                  ? "Sign in"
+                  : mode === "register"
+                    ? "Create account"
+                    : mode === "forgot"
+                      ? "Send reset link"
+                      : "Update password"}
             </button>
           </form>
-          <button className="link-button" onClick={() => setMode(mode === "login" ? "register" : "login")}>
-            {mode === "login" ? "Create account" : "Sign in"}
-          </button>
+          <div className="auth-links">
+            {mode !== "login" && (
+              <button className="link-button" onClick={() => setMode("login")}>
+                Sign in
+              </button>
+            )}
+            {mode !== "register" && mode !== "reset" && (
+              <button className="link-button" onClick={() => setMode("register")}>
+                Create account
+              </button>
+            )}
+            {mode === "login" && (
+              <button className="link-button" onClick={() => setMode("forgot")}>
+                Forgot password?
+              </button>
+            )}
+          </div>
         </section>
       </main>
     );
@@ -765,15 +1114,20 @@ export function App() {
           <div className="section-title">Projects</div>
           <div className="nav-list">
             {projects.map((project) => (
-              <button
+              <div
                 key={project.id}
-                className={project.slug === selectedProject ? "nav-row active" : "nav-row"}
-                onClick={() => navigateTo("secrets", project.slug, "", "")}
+                className={project.slug === selectedProject ? "nav-row-wrap active" : "nav-row-wrap"}
               >
-                <Fingerprint size={16} />
-                <span>{project.name}</span>
-                <ChevronRight size={14} />
-              </button>
+                <button
+                  className="nav-row"
+                  onClick={() => navigateTo("secrets", project.slug, "", "")}
+                  type="button"
+                >
+                  <Fingerprint size={16} />
+                  <span>{project.name}</span>
+                  <ChevronRight size={14} />
+                </button>
+              </div>
             ))}
           </div>
           <form onSubmit={createProject} className="stacked-form">
@@ -803,38 +1157,26 @@ export function App() {
           <div className="section-title">Environments</div>
           <div className="env-tabs">
             {environments.map((environment) => (
-              <button
+              <span
                 key={environment.id}
-                className={environment.slug === selectedEnv ? "pill active" : "pill"}
-                onClick={() => navigateTo(view === "members" ? "secrets" : view, selectedProject, environment.slug)}
+                className={environment.slug === selectedEnv ? "env-pill-wrap active" : "env-pill-wrap"}
               >
-                {environment.slug}
-              </button>
+                <button
+                  className={environment.slug === selectedEnv ? "pill active" : "pill"}
+                  onClick={() =>
+                    navigateTo(
+                      view === "members" || view === "project-settings" ? "secrets" : view,
+                      selectedProject,
+                      environment.slug,
+                    )
+                  }
+                  type="button"
+                >
+                  {environment.slug}
+                </button>
+              </span>
             ))}
           </div>
-          {selectedProject && canManageProject && (
-            <form onSubmit={createEnvironment} className="stacked-form">
-              <input
-                value={envName}
-                onChange={(event) => {
-                  setEnvName(event.target.value);
-                  setEnvSlug(slugify(event.target.value));
-                }}
-                placeholder="New environment"
-                required
-              />
-              <input
-                value={envSlug}
-                onChange={(event) => setEnvSlug(event.target.value)}
-                placeholder="env"
-                required
-              />
-              <button className="compact-button" disabled={busy}>
-                <Plus size={15} />
-                Add
-              </button>
-            </form>
-          )}
         </section>
 
         <div className="sidebar-footer">
@@ -886,6 +1228,24 @@ export function App() {
                 Commits
               </button>
             )}
+            {canReadSecrets && environments.length > 1 && (
+              <button
+                className={view === "compare" ? "tab active" : "tab"}
+                onClick={() => navigateTo("compare")}
+              >
+                <Activity size={16} />
+                Compare
+              </button>
+            )}
+            {canManageProject && (
+              <button
+                className={view === "audit" ? "tab active" : "tab"}
+                onClick={() => navigateTo("audit")}
+              >
+                <Clock3 size={16} />
+                Audit
+              </button>
+            )}
             {canManageProject && (
               <button
                 className={view === "members" ? "tab active" : "tab"}
@@ -895,11 +1255,28 @@ export function App() {
                 Members
               </button>
             )}
+            {canManageProject && (
+              <button
+                className={view === "project-settings" ? "tab active" : "tab"}
+                onClick={() => navigateTo("project-settings")}
+              >
+                <Settings size={16} />
+                Settings
+              </button>
+            )}
           </nav>
           )}
         </header>
 
         {error && <div className="notice error inline">{error}</div>}
+        {inviteToken && (
+          <div className="notice success inline invite-banner">
+            <span>Project invitation ready to accept for this account.</span>
+            <button className="compact-button" type="button" onClick={acceptInvitation} disabled={busy}>
+              Accept invitation
+            </button>
+          </div>
+        )}
         {settingsMessage && view === "settings" && (
           <div className="notice success inline">{settingsMessage}</div>
         )}
@@ -1007,6 +1384,81 @@ export function App() {
                   Change password
                 </button>
               </form>
+
+              <div className="settings-divider"></div>
+
+              <div className="panel-title">
+                <KeyRound size={17} />
+                Personal access tokens
+              </div>
+              <form onSubmit={createPersonalToken} className="detail-form">
+                <label>
+                  Token name
+                  <input
+                    value={tokenName}
+                    onChange={(event) => setTokenName(event.target.value)}
+                    placeholder="Laptop CLI"
+                    required
+                  />
+                </label>
+                <label>
+                  Expires in days
+                  <input
+                    value={tokenExpiryDays}
+                    onChange={(event) => setTokenExpiryDays(Number(event.target.value))}
+                    min={1}
+                    max={3650}
+                    type="number"
+                    required
+                  />
+                </label>
+                <button className="primary" disabled={busy}>
+                  Create token
+                </button>
+              </form>
+
+              {createdToken && (
+                <div className="notice success token-secret-box">
+                  <strong>{createdToken.name}</strong>
+                  <code>{createdToken.token}</code>
+                  <button
+                    className="compact-button ghost"
+                    type="button"
+                    onClick={() => navigator.clipboard.writeText(createdToken.token)}
+                  >
+                    <Copy size={15} />
+                    Copy
+                  </button>
+                </div>
+              )}
+
+              <div className="settings-list token-list">
+                {personalTokens.map((personalToken) => (
+                  <article key={personalToken.id} className="settings-row">
+                    <div>
+                      <strong>{personalToken.name}</strong>
+                      <span>
+                        expires {formatDate(personalToken.expires_at)}
+                        {personalToken.revoked_at ? " · revoked" : ""}
+                      </span>
+                    </div>
+                    {!personalToken.revoked_at && (
+                      <button
+                        className="icon-button danger"
+                        type="button"
+                        onClick={() => revokePersonalToken(personalToken.id)}
+                        aria-label={`Revoke ${personalToken.name}`}
+                        title="Revoke token"
+                      >
+                        <X size={15} />
+                      </button>
+                    )}
+                  </article>
+                ))}
+                {personalTokens.length === 0 && (
+                  <div className="notice muted">No personal tokens yet.</div>
+                )}
+              </div>
             </section>
           </div>
         )}
@@ -1240,9 +1692,14 @@ export function App() {
                   <div className="notice muted">Create an environment before importing secrets.</div>
                 )}
                 {importResult && <div className="notice success">{importResult}</div>}
-                <button className="primary" disabled={busy}>
-                  {busy ? "Importing..." : "Import secrets"}
-                </button>
+                <div className="form-actions">
+                  <button className="compact-button ghost" type="button" onClick={previewDotenv} disabled={busy}>
+                    Preview
+                  </button>
+                  <button className="primary" disabled={busy}>
+                    {busy ? "Importing..." : "Import secrets"}
+                  </button>
+                </div>
               </form>
             </section>
 
@@ -1269,6 +1726,18 @@ export function App() {
                 {!dotenvText.trim() && (
                   <div className="notice muted">Paste KEY=value lines to preview them here.</div>
                 )}
+                {importPreview && (
+                  <div className="notice success">
+                    {importPreview.new_count} new · {importPreview.changed_count} changed ·{" "}
+                    {importPreview.unchanged_count} unchanged
+                  </div>
+                )}
+                {importPreview?.rows.slice(0, 12).map((row) => (
+                  <div key={`preview-${row.key}`} className="preview-row">
+                    <strong>{row.key}</strong>
+                    <span className={`role-chip ${row.status}`}>{row.status}</span>
+                  </div>
+                ))}
               </div>
             </section>
           </div>
@@ -1301,30 +1770,92 @@ export function App() {
         )}
 
         {view === "commits" && (
-          <section className="panel full-panel">
-            <div className="panel-title">
-              <Activity size={17} />
-              Commits
-            </div>
-            <div className="commit-list">
-              {commits.map((commit) => (
-                <article key={commit.id} className="commit-row">
-                  <GitCommitHorizontal size={18} />
-                  <div>
-                    <strong>{commit.message}</strong>
-                    <span>
-                      {commit.actor_email} · {formatDate(commit.created_at)} · {commit.environment}
-                    </span>
-                  </div>
-                  <div className="commit-key-list">
-                    {commit.changed_keys.map((key) => (
-                      <code key={`${commit.id}-${key}`}>{key}</code>
-                    ))}
-                  </div>
-                </article>
-              ))}
-            </div>
-          </section>
+          <div className={selectedCommit ? "content-grid" : "single-panel-grid"}>
+            <section className="panel main-panel">
+              <div className="panel-title">
+                <Activity size={17} />
+                Commits
+              </div>
+              <div className="commit-list">
+                {commits.map((commit) => (
+                  <article
+                    key={commit.id}
+                    className={selectedCommit?.id === commit.id ? "commit-row active" : "commit-row"}
+                  >
+                    <GitCommitHorizontal size={18} />
+                    <div>
+                      <strong>{commit.message}</strong>
+                      <span>
+                        {commit.short_id} · {commit.actor_email} · {formatDate(commit.created_at)} ·{" "}
+                        {commit.environment}
+                      </span>
+                    </div>
+                    <div className="commit-key-list">
+                      {commit.changed_keys.map((key) => (
+                        <code key={`${commit.id}-${key}`}>{key}</code>
+                      ))}
+                    </div>
+                    <div className="commit-actions">
+                      <button className="compact-button ghost" type="button" onClick={() => openCommit(commit)}>
+                        Details
+                      </button>
+                      {canWriteSecrets && (
+                        <button className="danger-button small" type="button" onClick={() => revertCommit(commit)}>
+                          Revert
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+
+            {selectedCommit && (
+              <section className="panel side-panel">
+                <div className="panel-title split-title">
+                  <span>
+                    <GitCommitHorizontal size={17} />
+                    {selectedCommit.short_id}
+                  </span>
+                  <button
+                    className="icon-button"
+                    type="button"
+                    onClick={() => setSelectedCommit(null)}
+                    aria-label="Close commit details"
+                    title="Close"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+                <div className="commit-detail-head">
+                  <strong>{selectedCommit.message}</strong>
+                  <span>
+                    {selectedCommit.actor_email} · {formatDate(selectedCommit.created_at)}
+                  </span>
+                  <code>{selectedCommit.id}</code>
+                </div>
+                <div className="commit-change-list">
+                  {selectedCommit.changes.map((change) => (
+                    <article key={`${selectedCommit.id}-${change.key}`} className="commit-change-row">
+                      <div className="timeline-head">
+                        <strong>{change.key}</strong>
+                        <span>{change.action}</span>
+                        <span>v{change.version}</span>
+                      </div>
+                      <div className="diff-grid">
+                        <code className="diff-old">
+                          - {change.before_value ? mask(change.before_value) : "missing"}
+                        </code>
+                        <code className="diff-new">
+                          + {change.after_value ? mask(change.after_value) : "deleted"}
+                        </code>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
         )}
 
         {view === "members" && canManageProject && (
@@ -1359,9 +1890,9 @@ export function App() {
             <section className="panel side-panel">
               <div className="panel-title">
                 <UserPlus size={17} />
-                Upsert member
+                Invite member
               </div>
-              <form onSubmit={upsertMember} className="detail-form">
+              <form onSubmit={inviteMember} className="detail-form">
                 <label>
                   Email
                   <input
@@ -1385,9 +1916,313 @@ export function App() {
                   </select>
                 </label>
                 <button className="primary" disabled={busy}>
-                  Save member
+                  Send invitation
                 </button>
               </form>
+              {createdInvitation && (
+                <div className="notice success token-secret-box">
+                  <strong>Invitation link</strong>
+                  <code>{`${window.location.origin}/invitations/${createdInvitation.token}`}</code>
+                  <button
+                    className="compact-button"
+                    type="button"
+                    onClick={() =>
+                      navigator.clipboard.writeText(
+                        `${window.location.origin}/invitations/${createdInvitation.token}`,
+                      )
+                    }
+                  >
+                    Copy
+                  </button>
+                </div>
+              )}
+              <div className="settings-divider"></div>
+              <div className="panel-title">
+                <Mail size={17} />
+                Pending invitations
+              </div>
+              <div className="settings-list token-list">
+                {invitations
+                  .filter((invitation) => !invitation.accepted_at && !invitation.revoked_at)
+                  .map((invitation) => (
+                    <article key={invitation.id} className="settings-row">
+                      <div>
+                        <strong>{invitation.email}</strong>
+                        <span>
+                          {invitation.role} · expires {formatDate(invitation.expires_at)}
+                        </span>
+                      </div>
+                      <button
+                        className="icon-button danger"
+                        type="button"
+                        onClick={() => revokeInvitation(invitation.id)}
+                        aria-label={`Revoke invitation for ${invitation.email}`}
+                        title="Revoke invitation"
+                      >
+                        <X size={15} />
+                      </button>
+                    </article>
+                  ))}
+                {invitations.filter((invitation) => !invitation.accepted_at && !invitation.revoked_at).length ===
+                  0 && <div className="notice muted">No pending invitations.</div>}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {view === "compare" && canReadSecrets && (
+          <section className="panel full-panel">
+            <div className="panel-title">
+              <Activity size={17} />
+              Compare environments
+            </div>
+            <div className="toolbar">
+              <span className="breadcrumb">{selectedEnv || "source"}</span>
+              <select
+                value={compareTarget}
+                onChange={(event) => setCompareTarget(event.target.value)}
+              >
+                {environments
+                  .filter((environment) => environment.slug !== selectedEnv)
+                  .map((environment) => (
+                    <option key={environment.id} value={environment.slug}>
+                      {environment.slug}
+                    </option>
+                  ))}
+              </select>
+              {canWriteSecrets && compareTarget && (
+                <>
+                  <select
+                    value={syncMode}
+                    onChange={(event) => setSyncMode(event.target.value as EnvironmentSyncMode)}
+                    title="Sync mode"
+                  >
+                    <option value="changed">Changed and missing</option>
+                    <option value="missing">Missing only</option>
+                    <option value="all">All source keys</option>
+                  </select>
+                  <input
+                    className="toolbar-input"
+                    value={syncMessage}
+                    onChange={(event) => setSyncMessage(event.target.value)}
+                    placeholder={`sync ${selectedEnv} to ${compareTarget}`}
+                  />
+                  <button
+                    className="primary compact-primary"
+                    type="button"
+                    onClick={syncEnvironment}
+                    disabled={busy || !environmentCompare?.rows.some((row) => row.status !== "same")}
+                  >
+                    <RefreshCw size={15} />
+                    Sync target
+                  </button>
+                </>
+              )}
+            </div>
+            {environmentCompare && (
+              <div className="settings-list">
+                {environmentCompare.rows.map((row) => (
+                  <article key={row.key} className="settings-row compare-row">
+                    <div>
+                      <strong>{row.key}</strong>
+                      <span>
+                        {row.status}
+                        {row.required ? " · required" : ""}
+                      </span>
+                    </div>
+                    <code>{row.source_value ? mask(row.source_value) : "missing"}</code>
+                    <code>{row.target_value ? mask(row.target_value) : "missing"}</code>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {view === "audit" && canManageProject && (
+          <section className="panel full-panel">
+            <div className="panel-title">
+              <Clock3 size={17} />
+              Audit log
+            </div>
+            <div className="timeline">
+              {auditEvents.map((event) => (
+                <article key={event.id} className="timeline-row">
+                  <div className="status-dot update"></div>
+                  <div>
+                    <div className="timeline-head">
+                      <strong>{event.action}</strong>
+                      <span>{event.target_type}</span>
+                      <time>{formatDate(event.created_at)}</time>
+                    </div>
+                    <p>{event.target}</p>
+                    <small>{event.actor_email ?? "system"}{event.detail ? ` · ${event.detail}` : ""}</small>
+                  </div>
+                </article>
+              ))}
+              {auditEvents.length === 0 && <div className="notice muted">No audit events yet.</div>}
+            </div>
+          </section>
+        )}
+
+        {view === "project-settings" && !canManageProject && (
+          <section className="panel full-panel">
+            <div className="notice muted">Your project role cannot manage project settings.</div>
+          </section>
+        )}
+
+        {view === "project-settings" && canManageProject && (
+          <div className="content-grid">
+            <section className="panel main-panel">
+              <div className="panel-title">
+                <Settings size={17} />
+                Project settings
+              </div>
+              <div className="settings-summary">
+                <div>
+                  <span>Name</span>
+                  <strong>{activeProject?.name ?? selectedProject}</strong>
+                </div>
+                <div>
+                  <span>Slug</span>
+                  <code>{activeProject?.slug ?? selectedProject}</code>
+                </div>
+                <div>
+                  <span>Your role</span>
+                  <span className={`role-chip ${activeRole}`}>{activeRole}</span>
+                </div>
+              </div>
+
+              <div className="settings-divider"></div>
+
+              <div className="panel-title">
+                <KeyRound size={17} />
+                Environments
+              </div>
+              <form onSubmit={createEnvironment} className="detail-form compact-settings-form">
+                <label>
+                  Name
+                  <input
+                    value={envName}
+                    onChange={(event) => {
+                      setEnvName(event.target.value);
+                      setEnvSlug(slugify(event.target.value));
+                    }}
+                    placeholder="Production"
+                    required
+                  />
+                </label>
+                <label>
+                  Slug
+                  <input
+                    value={envSlug}
+                    onChange={(event) => setEnvSlug(event.target.value)}
+                    placeholder="prod"
+                    required
+                  />
+                </label>
+                <button className="compact-button" disabled={busy}>
+                  <Plus size={15} />
+                  Add environment
+                </button>
+              </form>
+
+              <div className="settings-list">
+                {environments.map((environment) => (
+                  <article key={environment.id} className="settings-row">
+                    <div>
+                      <strong>{environment.name}</strong>
+                      <span>{environment.slug}</span>
+                    </div>
+                    <button
+                      className="icon-button danger"
+                      type="button"
+                      onClick={() => setPendingRemoval({ type: "environment", env: environment })}
+                      aria-label={`Delete environment ${environment.slug}`}
+                      title="Delete environment"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </article>
+                ))}
+                {environments.length === 0 && (
+                  <div className="notice muted">No environments yet.</div>
+                )}
+              </div>
+
+              <div className="settings-divider"></div>
+
+              <div className="panel-title">
+                <Shield size={17} />
+                Required keys
+              </div>
+              <form onSubmit={upsertRequiredSecret} className="detail-form compact-settings-form">
+                <label>
+                  Key
+                  <input
+                    value={requiredKey}
+                    onChange={(event) => setRequiredKey(event.target.value.toUpperCase())}
+                    placeholder="DATABASE_URL"
+                    required
+                  />
+                </label>
+                <label>
+                  Description
+                  <input
+                    value={requiredDescription}
+                    onChange={(event) => setRequiredDescription(event.target.value)}
+                    placeholder="Used by API"
+                  />
+                </label>
+                <button className="compact-button" disabled={busy}>
+                  <Plus size={15} />
+                  Add key
+                </button>
+              </form>
+              <div className="settings-list">
+                {requiredSecrets.map((required) => (
+                  <article key={required.id} className="settings-row">
+                    <div>
+                      <strong>{required.key}</strong>
+                      <span>{required.description || "No description"}</span>
+                    </div>
+                    <button
+                      className="icon-button danger"
+                      type="button"
+                      onClick={() => removeRequiredSecret(required.key)}
+                      aria-label={`Delete required key ${required.key}`}
+                      title="Delete required key"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </article>
+                ))}
+                {requiredSecrets.length === 0 && (
+                  <div className="notice muted">No required keys yet.</div>
+                )}
+              </div>
+            </section>
+
+            <section className="panel side-panel">
+              <div className="panel-title">
+                <AlertTriangle size={17} />
+                Danger zone
+              </div>
+              {canManageOwners ? (
+                <div className="danger-zone">
+                  <p>Delete this project and everything inside it.</p>
+                  <button
+                    className="danger-button"
+                    type="button"
+                    onClick={() => activeProject && setPendingRemoval({ type: "project", project: activeProject })}
+                    disabled={!activeProject || busy}
+                  >
+                    Delete project
+                  </button>
+                </div>
+              ) : (
+                <div className="notice muted">Only project owners can delete the project.</div>
+              )}
             </section>
           </div>
         )}
@@ -1413,14 +2248,8 @@ export function App() {
               <AlertTriangle size={20} />
             </div>
             <div className="confirm-copy">
-              <h3 id="confirm-remove-title">
-                {pendingRemoval.type === "secret" ? "Delete secret?" : "Remove member?"}
-              </h3>
-              <p>
-                {pendingRemoval.type === "secret"
-                  ? `Secret ${pendingRemoval.key} will be deleted from ${activeEnv?.slug ?? selectedEnv}. Its history stays available in commits.`
-                  : `${pendingRemoval.member.email} will lose access to ${activeProject?.name ?? selectedProject}.`}
-              </p>
+              <h3 id="confirm-remove-title">{pendingRemovalTitle(pendingRemoval)}</h3>
+              <p>{pendingRemovalCopy(pendingRemoval)}</p>
             </div>
             <div className="confirm-actions">
               <button
@@ -1431,11 +2260,7 @@ export function App() {
                 Cancel
               </button>
               <button type="button" className="danger-button" onClick={confirmRemoval} disabled={busy}>
-                {busy
-                  ? "Working..."
-                  : pendingRemoval.type === "secret"
-                    ? "Delete secret"
-                    : "Remove member"}
+                {busy ? "Working..." : pendingRemovalAction(pendingRemoval)}
               </button>
             </div>
           </section>

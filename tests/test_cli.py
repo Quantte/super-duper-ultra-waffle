@@ -3,16 +3,52 @@ from pathlib import Path
 import click
 import httpx
 import pytest
+from typer.testing import CliRunner
 
-from app.cli.client import request_json
+from app.cli.main import app
+from app.cli.client import request_json, request_url, sync_environment, write_secrets
 from app.cli.docker_compose import inject_compose
-from app.cli.envfile import render_env
+from app.cli.envfile import parse_env, render_env
+
+
+def test_cli_help_describes_commands_and_options() -> None:
+    runner = CliRunner()
+    result = runner.invoke(app, ["--help"])
+
+    assert result.exit_code == 0
+    assert "Export secrets, inject them into commands" in result.output
+    assert "Promote secrets from one environment" in result.output
+
+    result = runner.invoke(app, ["sync", "--help"])
+
+    assert result.exit_code == 0
+    assert "Source environment slug" in result.output
+    assert "Sync mode: missing copies only missing target" in result.output
+    assert "all writes every source key" in result.output
 
 
 def test_render_env_quotes_values() -> None:
     assert render_env({"PLAIN": "abc", "WITH_SPACE": "hello world"}) == (
         'PLAIN=abc\nWITH_SPACE="hello world"\n'
     )
+
+
+def test_parse_env_handles_quotes_exports_and_comments() -> None:
+    assert parse_env(
+        """
+# comment
+export API_KEY="one two"
+DATABASE_URL=postgres://db
+EMPTY=""
+MULTILINE="hello\\nworld"
+IGNORED
+"""
+    ) == {
+        "API_KEY": "one two",
+        "DATABASE_URL": "postgres://db",
+        "EMPTY": "",
+        "MULTILINE": "hello\nworld",
+    }
 
 
 def test_inject_compose_only_fills_blank_environment_values(tmp_path: Path) -> None:
@@ -49,6 +85,12 @@ services:
     assert "untouched:\n    image: example/untouched\n" in rendered
 
 
+def test_request_url_preserves_server_path_prefix() -> None:
+    assert request_url("https://secret.example.com/api", "/auth/login") == (
+        "https://secret.example.com/api/auth/login"
+    )
+
+
 def test_request_json_raises_click_exception_for_api_errors() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, json={"detail": "Project not found"})
@@ -61,7 +103,6 @@ def test_request_json_raises_click_exception_for_api_errors() -> None:
             httpx,
             "Client",
             lambda **kwargs: original_client(
-                base_url=kwargs.get("base_url", "http://test"),
                 headers=kwargs.get("headers"),
                 timeout=kwargs.get("timeout"),
                 transport=transport,
@@ -71,6 +112,86 @@ def test_request_json_raises_click_exception_for_api_errors() -> None:
             request_json(
                 "GET", "/projects/missing/environments/dev/secrets", server="http://test", token="x"
             )
+
+
+def test_write_secrets_posts_bulk_payload() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(201, json=[{"key": "API_KEY"}])
+
+    transport = httpx.MockTransport(handler)
+    original_client = httpx.Client
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(
+            httpx,
+            "Client",
+            lambda **kwargs: original_client(
+                headers=kwargs.get("headers"),
+                timeout=kwargs.get("timeout"),
+                transport=transport,
+            ),
+        )
+        rows = write_secrets(
+            "My Project",
+            "local dev",
+            {"API_KEY": "secret"},
+            "cli import",
+            server="http://test/api",
+            token="x",
+        )
+
+    assert rows == [{"key": "API_KEY"}]
+    assert requests[0].url.raw_path == (
+        b"/api/projects/My%20Project/environments/local%20dev/secrets/bulk"
+    )
+    assert requests[0].headers["authorization"] == "Bearer x"
+    assert requests[0].read() == (
+        b'{"message":"cli import","secrets":[{"key":"API_KEY","value":"secret"}]}'
+    )
+
+
+def test_sync_environment_posts_mode_and_message() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "short_id": "abc12345",
+                "changed_keys": ["API_KEY"],
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    original_client = httpx.Client
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(
+            httpx,
+            "Client",
+            lambda **kwargs: original_client(
+                headers=kwargs.get("headers"),
+                timeout=kwargs.get("timeout"),
+                transport=transport,
+            ),
+        )
+        response = sync_environment(
+            "app",
+            "dev",
+            "prod",
+            "changed",
+            "promote",
+            server="http://test",
+            token="x",
+        )
+
+    assert response["short_id"] == "abc12345"
+    assert requests[0].url.path == "/projects/app/environments/dev/sync/prod"
+    assert requests[0].read() == b'{"mode":"changed","message":"promote"}'
 
 
 def test_request_json_raises_click_exception_for_network_errors() -> None:
@@ -85,7 +206,6 @@ def test_request_json_raises_click_exception_for_network_errors() -> None:
             httpx,
             "Client",
             lambda **kwargs: original_client(
-                base_url=kwargs.get("base_url", "http://test"),
                 headers=kwargs.get("headers"),
                 timeout=kwargs.get("timeout"),
                 transport=transport,
