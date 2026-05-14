@@ -42,12 +42,19 @@ SECRETSTORE_URL=https://secret.example.com/api SECRETSTORE_TOKEN=... secretstore
 
 ```bash
 secretstore projects
+secretstore repos --project my-app
 secretstore envs --project my-app
+secretstore envs --project my-app --repo backend
 secretstore export --project my-app --env prod --out .env
+secretstore export --project my-app --repo backend --env prod --out .env
 secretstore import --project my-app --env dev --file .env
+secretstore import --project my-app --repo backend --env dev --file .env
 secretstore sync --project my-app --source dev --target prod
+secretstore sync --project my-app --repo backend --source dev --target prod
 secretstore run --project my-app --env prod -- python app.py
+secretstore run --project my-app --repo backend --env prod -- python app.py
 secretstore docker-inject --project my-app --env prod --compose docker-compose.yml --out docker-compose.secrets.yml
+secretstore docker-inject --project my-app --repo backend --env prod --compose docker-compose.yml --out docker-compose.secrets.yml
 ```
 
 Run any command with `--help` for option descriptions:

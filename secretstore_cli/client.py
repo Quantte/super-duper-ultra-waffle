@@ -74,12 +74,23 @@ def request_json(
     return response.json()
 
 
-def fetch_secrets(project: str, env: str, server: str | None, token: str | None) -> dict[str, str]:
+def environment_path(project: str, env: str | None = None, repo: str | None = None) -> str:
     project_slug = quote(project, safe="")
-    env_slug = quote(env, safe="")
+    repo_part = f"/repos/{quote(repo, safe='')}" if repo else ""
+    env_part = f"/environments/{quote(env, safe='')}" if env else "/environments"
+    return f"/projects/{project_slug}{repo_part}{env_part}"
+
+
+def fetch_secrets(
+    project: str,
+    env: str,
+    server: str | None,
+    token: str | None,
+    repo: str | None = None,
+) -> dict[str, str]:
     rows = request_json(
         "GET",
-        f"/projects/{project_slug}/environments/{env_slug}/secrets",
+        f"{environment_path(project, env, repo)}/secrets",
         server=server,
         token=token,
     )
@@ -90,11 +101,20 @@ def list_projects(server: str | None, token: str | None) -> list[dict[str, Any]]
     return request_json("GET", "/projects", server=server, token=token)
 
 
-def list_environments(project: str, server: str | None, token: str | None) -> list[dict[str, Any]]:
+def list_repositories(project: str, server: str | None, token: str | None) -> list[dict[str, Any]]:
     project_slug = quote(project, safe="")
+    return request_json("GET", f"/projects/{project_slug}/repos", server=server, token=token)
+
+
+def list_environments(
+    project: str,
+    server: str | None,
+    token: str | None,
+    repo: str | None = None,
+) -> list[dict[str, Any]]:
     return request_json(
         "GET",
-        f"/projects/{project_slug}/environments",
+        environment_path(project, repo=repo),
         server=server,
         token=token,
     )
@@ -107,12 +127,11 @@ def write_secrets(
     message: str | None,
     server: str | None,
     token: str | None,
+    repo: str | None = None,
 ) -> list[dict[str, Any]]:
-    project_slug = quote(project, safe="")
-    env_slug = quote(env, safe="")
     return request_json(
         "PUT",
-        f"/projects/{project_slug}/environments/{env_slug}/secrets/bulk",
+        f"{environment_path(project, env, repo)}/secrets/bulk",
         server=server,
         token=token,
         json_body={
@@ -130,13 +149,12 @@ def sync_environment(
     message: str | None,
     server: str | None,
     token: str | None,
+    repo: str | None = None,
 ) -> dict[str, Any]:
-    project_slug = quote(project, safe="")
-    source_slug = quote(source, safe="")
     target_slug = quote(target, safe="")
     return request_json(
         "POST",
-        f"/projects/{project_slug}/environments/{source_slug}/sync/{target_slug}",
+        f"{environment_path(project, source, repo)}/sync/{target_slug}",
         server=server,
         token=token,
         json_body={"mode": mode, "message": message},
