@@ -553,7 +553,7 @@ select:focus {
 
 .settings-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 34px;
+  grid-template-columns: minmax(0, 1fr) max-content;
   align-items: center;
   gap: 12px;
   padding: 12px;
@@ -574,6 +574,13 @@ select:focus {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.settings-row > .role-chip {
+  justify-self: end;
+  min-width: max-content;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .danger-zone {

@@ -6,7 +6,14 @@ import pytest
 from typer.testing import CliRunner
 
 from app.cli.main import app
-from app.cli.client import request_json, request_url, sync_environment, write_secrets
+from app.cli.client import (
+    fetch_secrets,
+    list_environments,
+    request_json,
+    request_url,
+    sync_environment,
+    write_secrets,
+)
 from app.cli.docker_compose import inject_compose
 from app.cli.envfile import parse_env, render_env
 
@@ -18,6 +25,7 @@ def test_cli_help_describes_commands_and_options() -> None:
     assert result.exit_code == 0
     assert "Export secrets, inject them into commands" in result.output
     assert "Promote secrets from one environment" in result.output
+    assert "repos" in result.output
 
     result = runner.invoke(app, ["sync", "--help"])
 
@@ -25,6 +33,7 @@ def test_cli_help_describes_commands_and_options() -> None:
     assert "Source environment slug" in result.output
     assert "Sync mode: missing copies only missing target" in result.output
     assert "all writes every source key" in result.output
+    assert "--repo" in result.output
 
 
 def test_render_env_quotes_values() -> None:
@@ -151,6 +160,69 @@ def test_write_secrets_posts_bulk_payload() -> None:
     assert requests[0].read() == (
         b'{"message":"cli import","secrets":[{"key":"API_KEY","value":"secret"}]}'
     )
+
+
+def test_repo_scoped_cli_client_uses_repo_routes() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.method == "GET" and request.url.path.endswith("/secrets"):
+            return httpx.Response(200, json=[{"key": "API_KEY", "value": "secret"}])
+        if request.method == "GET":
+            return httpx.Response(200, json=[{"slug": "prod", "name": "Production"}])
+        if request.method == "PUT":
+            return httpx.Response(201, json=[{"key": "API_KEY"}])
+        return httpx.Response(200, json={"short_id": "abc12345", "changed_keys": ["API_KEY"]})
+
+    transport = httpx.MockTransport(handler)
+    original_client = httpx.Client
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(
+            httpx,
+            "Client",
+            lambda **kwargs: original_client(
+                headers=kwargs.get("headers"),
+                timeout=kwargs.get("timeout"),
+                transport=transport,
+            ),
+        )
+        assert fetch_secrets("My Project", "local dev", "http://test", "x", repo="backend") == {
+            "API_KEY": "secret"
+        }
+        assert list_environments("My Project", "http://test", "x", repo="backend") == [
+            {"slug": "prod", "name": "Production"}
+        ]
+        assert write_secrets(
+            "My Project",
+            "local dev",
+            {"API_KEY": "secret"},
+            "cli import",
+            "http://test",
+            "x",
+            repo="backend",
+        ) == [{"key": "API_KEY"}]
+        assert (
+            sync_environment(
+                "My Project",
+                "local dev",
+                "prod",
+                "changed",
+                "promote",
+                "http://test",
+                "x",
+                repo="backend",
+            )["short_id"]
+            == "abc12345"
+        )
+
+    assert [request.url.raw_path for request in requests] == [
+        b"/projects/My%20Project/repos/backend/environments/local%20dev/secrets",
+        b"/projects/My%20Project/repos/backend/environments",
+        b"/projects/My%20Project/repos/backend/environments/local%20dev/secrets/bulk",
+        b"/projects/My%20Project/repos/backend/environments/local%20dev/sync/prod",
+    ]
 
 
 def test_sync_environment_posts_mode_and_message() -> None:

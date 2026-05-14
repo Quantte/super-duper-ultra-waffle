@@ -106,6 +106,66 @@ def test_project_and_environment_accept_single_character_slugs(client: TestClien
     assert response.status_code == 201
 
 
+def test_project_repos_scope_environments_and_secrets(client: TestClient) -> None:
+    token = _register_and_login(client, "repos@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.post(
+        "/projects",
+        json={"name": "Repo App", "slug": "repo-app", "description": None},
+        headers=headers,
+    )
+    assert response.status_code == 201
+
+    response = client.get("/projects/repo-app/repos", headers=headers)
+    assert response.status_code == 200
+    assert response.json()[0]["slug"] == "default"
+
+    for name, slug in (("Backend", "backend"), ("Frontend", "frontend")):
+        response = client.post(
+            "/projects/repo-app/repos",
+            json={"name": name, "slug": slug},
+            headers=headers,
+        )
+        assert response.status_code == 201
+
+        response = client.post(
+            f"/projects/repo-app/repos/{slug}/environments",
+            json={"name": "Production", "slug": "prod"},
+            headers=headers,
+        )
+        assert response.status_code == 201
+        assert response.json()["repo_slug"] == slug
+
+    response = client.put(
+        "/projects/repo-app/repos/backend/environments/prod/secrets",
+        json={"key": "API_URL", "value": "https://api.example.com"},
+        headers=headers,
+    )
+    assert response.status_code == 201
+
+    response = client.put(
+        "/projects/repo-app/repos/frontend/environments/prod/secrets",
+        json={"key": "API_URL", "value": "https://web.example.com"},
+        headers=headers,
+    )
+    assert response.status_code == 201
+
+    response = client.get(
+        "/projects/repo-app/repos/backend/environments/prod/secrets",
+        headers=headers,
+    )
+    assert response.status_code == 200
+    assert response.json()[0]["value"] == "https://api.example.com"
+
+    response = client.get(
+        "/projects/repo-app/repos/frontend/environments/prod/secrets",
+        headers=headers,
+    )
+    assert response.status_code == 200
+    assert response.json()[0]["value"] == "https://web.example.com"
+
+
 def test_owner_can_delete_project(client: TestClient) -> None:
     token = _register_and_login(client, "delete-project@example.com")
     headers = {"Authorization": f"Bearer {token}"}

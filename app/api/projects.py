@@ -7,7 +7,7 @@ from app.api.deps import CurrentUser, DbSession
 from app.core.security import create_plain_token, hash_token, utcnow
 from app.models.audit import AuditEvent
 from app.models.environment import Environment
-from app.models.project import Project, ProjectInvitation, ProjectMember, ProjectRole
+from app.models.project import Project, ProjectInvitation, ProjectMember, ProjectRepo, ProjectRole
 from app.models.required_secret import RequiredSecret
 from app.models.user import User
 from app.schemas.project import (
@@ -22,6 +22,8 @@ from app.schemas.project import (
     MemberUpsert,
     ProjectCreate,
     ProjectResponse,
+    RepoCreate,
+    RepoResponse,
     RequiredSecretResponse,
     RequiredSecretUpsert,
 )
@@ -41,6 +43,58 @@ def _project_response(project: Project, role: ProjectRole) -> ProjectResponse:
         role=role,
         created_at=project.created_at,
     )
+
+
+def _repo_response(repo: ProjectRepo) -> RepoResponse:
+    return RepoResponse(id=repo.id, name=repo.name, slug=repo.slug, created_at=repo.created_at)
+
+
+def _environment_response(environment: Environment) -> EnvironmentResponse:
+    return EnvironmentResponse(
+        id=environment.id,
+        name=environment.name,
+        slug=environment.slug,
+        repo_slug=environment.repo.slug if environment.repo else None,
+        created_at=environment.created_at,
+    )
+
+
+def _repo_or_404(db: DbSession, project: Project, repo_slug: str) -> ProjectRepo:
+    repo = db.scalar(
+        select(ProjectRepo).where(
+            ProjectRepo.project_id == project.id, ProjectRepo.slug == repo_slug
+        )
+    )
+    if repo is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+    return repo
+
+
+def _default_repo(db: DbSession, project: Project) -> ProjectRepo:
+    repo = db.scalar(
+        select(ProjectRepo)
+        .where(ProjectRepo.project_id == project.id, ProjectRepo.slug == "default")
+        .limit(1)
+    )
+    if repo is None:
+        repo = db.scalar(
+            select(ProjectRepo)
+            .where(ProjectRepo.project_id == project.id)
+            .order_by(ProjectRepo.created_at.asc())
+            .limit(1)
+        )
+    if repo is None:
+        repo = ProjectRepo(project_id=project.id, name="Default", slug="default")
+        db.add(repo)
+        db.flush()
+    for environment in db.scalars(
+        select(Environment).where(
+            Environment.project_id == project.id, Environment.repo_id.is_(None)
+        )
+    ):
+        environment.repo_id = repo.id
+    db.flush()
+    return repo
 
 
 def _aware_now_for(value):
@@ -115,6 +169,7 @@ def create_project(
     )
     db.add(project)
     db.flush()
+    db.add(ProjectRepo(project_id=project.id, name="Default", slug="default"))
     db.add(ProjectMember(project_id=project.id, user_id=current_user.id, role=ProjectRole.owner))
     record_audit(db, project, current_user, "project.create", "project", project.slug)
     db.commit()
@@ -143,6 +198,58 @@ def delete_project(project_slug: str, db: DbSession, current_user: CurrentUser) 
 
 
 @router.post(
+    "/{project_slug}/repos",
+    response_model=RepoResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_repo(
+    project_slug: str,
+    payload: RepoCreate,
+    db: DbSession,
+    current_user: CurrentUser,
+) -> RepoResponse:
+    project = get_project_by_slug(db, project_slug)
+    require_role(db, project, current_user, ADMIN_ROLES)
+    existing = db.scalar(
+        select(ProjectRepo).where(
+            ProjectRepo.project_id == project.id, ProjectRepo.slug == payload.slug
+        )
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Repository already exists"
+        )
+    repo = ProjectRepo(project_id=project.id, name=payload.name, slug=payload.slug)
+    db.add(repo)
+    record_audit(db, project, current_user, "repo.create", "repo", payload.slug)
+    db.commit()
+    db.refresh(repo)
+    return _repo_response(repo)
+
+
+@router.get("/{project_slug}/repos", response_model=list[RepoResponse])
+def list_repos(
+    project_slug: str,
+    db: DbSession,
+    current_user: CurrentUser,
+) -> list[RepoResponse]:
+    project = get_project_by_slug(db, project_slug)
+    require_role(db, project, current_user, set(ProjectRole))
+    repos = list(
+        db.scalars(
+            select(ProjectRepo)
+            .where(ProjectRepo.project_id == project.id)
+            .order_by(ProjectRepo.created_at.asc())
+        )
+    )
+    if not repos:
+        repos = [_default_repo(db, project)]
+        db.commit()
+        db.refresh(repos[0])
+    return [_repo_response(repo) for repo in repos]
+
+
+@router.post(
     "/{project_slug}/environments",
     response_model=EnvironmentResponse,
     status_code=status.HTTP_201_CREATED,
@@ -152,13 +259,16 @@ def create_environment(
     payload: EnvironmentCreate,
     db: DbSession,
     current_user: CurrentUser,
-) -> Environment:
+) -> EnvironmentResponse:
     project = get_project_by_slug(db, project_slug)
     require_role(db, project, current_user, ADMIN_ROLES)
+    repo = _default_repo(db, project)
 
     existing = db.scalar(
         select(Environment).where(
-            Environment.project_id == project.id, Environment.slug == payload.slug
+            Environment.project_id == project.id,
+            Environment.repo_id == repo.id,
+            Environment.slug == payload.slug,
         )
     )
     if existing is not None:
@@ -166,12 +276,58 @@ def create_environment(
             status_code=status.HTTP_409_CONFLICT, detail="Environment already exists"
         )
 
-    environment = Environment(project_id=project.id, name=payload.name, slug=payload.slug)
+    environment = Environment(
+        project_id=project.id, repo_id=repo.id, name=payload.name, slug=payload.slug
+    )
     db.add(environment)
     record_audit(db, project, current_user, "environment.create", "environment", payload.slug)
     db.commit()
     db.refresh(environment)
-    return environment
+    return _environment_response(environment)
+
+
+@router.post(
+    "/{project_slug}/repos/{repo_slug}/environments",
+    response_model=EnvironmentResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_repo_environment(
+    project_slug: str,
+    repo_slug: str,
+    payload: EnvironmentCreate,
+    db: DbSession,
+    current_user: CurrentUser,
+) -> EnvironmentResponse:
+    project = get_project_by_slug(db, project_slug)
+    require_role(db, project, current_user, ADMIN_ROLES)
+    repo = _repo_or_404(db, project, repo_slug)
+    existing = db.scalar(
+        select(Environment).where(
+            Environment.project_id == project.id,
+            Environment.repo_id == repo.id,
+            Environment.slug == payload.slug,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Environment already exists"
+        )
+
+    environment = Environment(
+        project_id=project.id, repo_id=repo.id, name=payload.name, slug=payload.slug
+    )
+    db.add(environment)
+    record_audit(
+        db,
+        project,
+        current_user,
+        "environment.create",
+        "environment",
+        f"{repo.slug}/{payload.slug}",
+    )
+    db.commit()
+    db.refresh(environment)
+    return _environment_response(environment)
 
 
 @router.delete("/{project_slug}/environments/{env_slug}", status_code=status.HTTP_204_NO_CONTENT)
@@ -183,9 +339,12 @@ def delete_environment(
 ) -> None:
     project = get_project_by_slug(db, project_slug)
     require_role(db, project, current_user, ADMIN_ROLES)
+    repo = _default_repo(db, project)
     environment = db.scalar(
         select(Environment).where(
-            Environment.project_id == project.id, Environment.slug == env_slug
+            Environment.project_id == project.id,
+            Environment.repo_id == repo.id,
+            Environment.slug == env_slug,
         )
     )
     if environment is None:
@@ -195,21 +354,80 @@ def delete_environment(
     db.commit()
 
 
+@router.delete(
+    "/{project_slug}/repos/{repo_slug}/environments/{env_slug}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_repo_environment(
+    project_slug: str,
+    repo_slug: str,
+    env_slug: str,
+    db: DbSession,
+    current_user: CurrentUser,
+) -> None:
+    project = get_project_by_slug(db, project_slug)
+    require_role(db, project, current_user, ADMIN_ROLES)
+    repo = _repo_or_404(db, project, repo_slug)
+    environment = db.scalar(
+        select(Environment).where(
+            Environment.project_id == project.id,
+            Environment.repo_id == repo.id,
+            Environment.slug == env_slug,
+        )
+    )
+    if environment is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Environment not found")
+    record_audit(
+        db,
+        project,
+        current_user,
+        "environment.delete",
+        "environment",
+        f"{repo.slug}/{environment.slug}",
+    )
+    db.delete(environment)
+    db.commit()
+
+
 @router.get("/{project_slug}/environments", response_model=list[EnvironmentResponse])
 def list_environments(
     project_slug: str,
     db: DbSession,
     current_user: CurrentUser,
-) -> list[Environment]:
+) -> list[EnvironmentResponse]:
     project = get_project_by_slug(db, project_slug)
     require_role(db, project, current_user, set(ProjectRole))
-    return list(
+    environments = list(
         db.scalars(
             select(Environment)
             .where(Environment.project_id == project.id)
             .order_by(Environment.created_at.asc())
         )
     )
+    return [_environment_response(environment) for environment in environments]
+
+
+@router.get(
+    "/{project_slug}/repos/{repo_slug}/environments",
+    response_model=list[EnvironmentResponse],
+)
+def list_repo_environments(
+    project_slug: str,
+    repo_slug: str,
+    db: DbSession,
+    current_user: CurrentUser,
+) -> list[EnvironmentResponse]:
+    project = get_project_by_slug(db, project_slug)
+    require_role(db, project, current_user, set(ProjectRole))
+    repo = _repo_or_404(db, project, repo_slug)
+    environments = list(
+        db.scalars(
+            select(Environment)
+            .where(Environment.project_id == project.id, Environment.repo_id == repo.id)
+            .order_by(Environment.created_at.asc())
+        )
+    )
+    return [_environment_response(environment) for environment in environments]
 
 
 @router.put("/{project_slug}/members", response_model=MemberResponse)

@@ -24,8 +24,14 @@ rtk docker compose up --build
 The backend starts on `http://127.0.0.1:8000` and runs `alembic upgrade head`
 before Uvicorn starts. The frontend starts on `http://127.0.0.1:3000`.
 Mailpit starts on `http://127.0.0.1:8025` for local email previews.
+The compose Postgres service is published on host port `5433` by default so it
+does not collide with another local Postgres on `5432`.
 Change `SECRETSTORE_ENCRYPTION_SECRET` in
 `docker-compose.yml` before storing real secrets.
+
+Local host ports can be changed with `SECRETSTORE_FRONTEND_PORT`,
+`SECRETSTORE_BACKEND_PORT`, `SECRETSTORE_POSTGRES_PORT`, and
+`SECRETSTORE_MAILPIT_WEB_PORT`.
 
 For a production VPS deployment, see [docs/DEPLOY_VPS.md](docs/DEPLOY_VPS.md).
 
@@ -58,9 +64,14 @@ Then make sure `~/.local/bin` is on your `PATH` and use it like a normal app:
 
 ```bash
 secretstore login --server http://127.0.0.1:8000 --email you@example.com --password password
+secretstore repos --project my-app
+secretstore envs --project my-app --repo backend
 secretstore export --project my-app --env prod --out .env
+secretstore export --project my-app --repo backend --env prod --out .env
 secretstore docker-inject --project my-app --env prod --compose docker-compose.yml --out docker-compose.secrets.yml
+secretstore docker-inject --project my-app --repo backend --env prod --compose docker-compose.yml --out docker-compose.secrets.yml
 secretstore run --project my-app --env prod -- python app.py
+secretstore run --project my-app --repo backend --env prod -- python app.py
 ```
 
 For repo-local use without installing globally:

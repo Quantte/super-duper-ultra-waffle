@@ -41,6 +41,7 @@ import {
   Project,
   ProjectInvitation,
   ProjectInvitationCreated,
+  Repository,
   RequiredSecret,
   Secret,
   SecretRevision,
@@ -62,6 +63,7 @@ type View =
 
 type RouteState = {
   project: string;
+  repo: string;
   env: string;
   secret: string;
   view: View;
@@ -120,24 +122,33 @@ function mask(value: string) {
 function readRoute(): RouteState {
   const parts = window.location.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   if (parts[0] === "settings") {
-    return { project: "", env: "", secret: "", view: "settings" };
+    return { project: "", repo: "", env: "", secret: "", view: "settings" };
   }
   if (parts[0] !== "projects" || !parts[1]) {
-    return { project: "", env: "", secret: "", view: "secrets" };
+    return { project: "", repo: "", env: "", secret: "", view: "secrets" };
   }
 
   if (parts[2] === "members") {
-    return { project: parts[1], env: "", secret: "", view: "members" };
+    return { project: parts[1], repo: "", env: "", secret: "", view: "members" };
   }
   if (parts[2] === "settings") {
-    return { project: parts[1], env: "", secret: "", view: "project-settings" };
+    return { project: parts[1], repo: "", env: "", secret: "", view: "project-settings" };
+  }
+
+  if (parts[2] === "repos" && parts[3]) {
+    const repo = parts[3];
+    const env = parts[4] === "envs" ? (parts[5] ?? "") : "";
+    const candidate = parts[4] === "envs" ? parts[6] : parts[4];
+    const view = views.includes(candidate as View) ? (candidate as View) : "secrets";
+    const secret = view === "history" ? (parts[7] ?? "") : "";
+    return { project: parts[1], repo, env, secret, view };
   }
 
   const env = parts[2] === "envs" ? (parts[3] ?? "") : "";
   const candidate = parts[2] === "envs" ? parts[4] : parts[2];
   const view = views.includes(candidate as View) ? (candidate as View) : "secrets";
   const secret = view === "history" ? (parts[5] ?? "") : "";
-  return { project: parts[1], env, secret, view };
+  return { project: parts[1], repo: "", env, secret, view };
 }
 
 function readInvitationToken() {
@@ -150,7 +161,7 @@ function readPasswordResetToken() {
   return parts[0] === "reset-password" ? (parts[1] ?? "") : "";
 }
 
-function pathFor(view: View, project: string, env: string, secret = "") {
+function pathFor(view: View, project: string, env: string, secret = "", repo = "") {
   if (view === "settings") {
     return "/settings";
   }
@@ -165,8 +176,9 @@ function pathFor(view: View, project: string, env: string, secret = "") {
   }
 
   const envPath = env ? `/envs/${encodeURIComponent(env)}` : "";
+  const repoPath = repo ? `/repos/${encodeURIComponent(repo)}` : "";
   const secretPath = view === "history" && secret ? `/${encodeURIComponent(secret)}` : "";
-  return `/projects/${encodeURIComponent(project)}${envPath}/${view}${secretPath}`;
+  return `/projects/${encodeURIComponent(project)}${repoPath}${envPath}/${view}${secretPath}`;
 }
 
 export function App() {
@@ -181,6 +193,7 @@ export function App() {
   const [resetMessage, setResetMessage] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [repositories, setRepositories] = useState<Repository[]>([]);
   const [environments, setEnvironments] = useState<Environment[]>([]);
   const [secrets, setSecrets] = useState<Secret[]>([]);
   const [commits, setCommits] = useState<Commit[]>([]);
@@ -199,6 +212,7 @@ export function App() {
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
   const [history, setHistory] = useState<SecretRevision[]>([]);
   const [selectedProject, setSelectedProject] = useState<string>(initialRoute.project);
+  const [selectedRepo, setSelectedRepo] = useState<string>(initialRoute.repo);
   const [selectedEnv, setSelectedEnv] = useState<string>(initialRoute.env);
   const [selectedSecret, setSelectedSecret] = useState<string>(initialRoute.secret);
   const [view, setView] = useState<View>(initialRoute.view);
@@ -211,6 +225,8 @@ export function App() {
   const [error, setError] = useState("");
   const [projectName, setProjectName] = useState("");
   const [projectSlug, setProjectSlug] = useState("");
+  const [repoName, setRepoName] = useState("");
+  const [repoSlug, setRepoSlug] = useState("");
   const [envName, setEnvName] = useState("");
   const [envSlug, setEnvSlug] = useState("");
   const [secretKey, setSecretKey] = useState("");
@@ -239,6 +255,7 @@ export function App() {
   const [tokenExpiryDays, setTokenExpiryDays] = useState(90);
 
   const activeProject = projects.find((project) => project.slug === selectedProject);
+  const activeRepo = repositories.find((repo) => repo.slug === selectedRepo);
   const activeEnv = environments.find((environment) => environment.slug === selectedEnv);
   const activeRole = activeProject?.role;
   const canReadSecrets = activeRole ? readSecretRoles.has(activeRole) : false;
@@ -263,12 +280,14 @@ export function App() {
     nextProject = selectedProject,
     nextEnv = selectedEnv,
     nextSecret = selectedSecret,
+    nextRepo = selectedRepo,
   ) {
     setView(nextView);
     setSelectedProject(nextProject);
+    setSelectedRepo(nextRepo);
     setSelectedEnv(nextEnv);
     setSelectedSecret(nextSecret);
-    window.history.pushState({}, "", pathFor(nextView, nextProject, nextEnv, nextSecret));
+    window.history.pushState({}, "", pathFor(nextView, nextProject, nextEnv, nextSecret, nextRepo));
   }
 
   function applyCurrentUser(user: User) {
@@ -312,7 +331,9 @@ export function App() {
     setProjects(projectRows);
     if (projectRows.length === 0) {
       setSelectedProject("");
+      setSelectedRepo("");
       setSelectedEnv("");
+      setRepositories([]);
       setSecrets([]);
       setCommits([]);
       return;
@@ -326,7 +347,15 @@ export function App() {
     const nextProjectRole = projectRows.find((project) => project.slug === nextProject)?.role;
     setSelectedProject(nextProject);
 
-    const envRows = await client.environments(activeToken, nextProject);
+    const repoRows = await client.repositories(activeToken, nextProject);
+    setRepositories(repoRows);
+    const nextRepo =
+      route.repo && repoRows.some((repo) => repo.slug === route.repo)
+        ? route.repo
+        : repoRows.find((repo) => repo.slug === selectedRepo)?.slug ?? repoRows[0]?.slug ?? "";
+    setSelectedRepo(nextRepo);
+
+    const envRows = await client.environments(activeToken, nextProject, nextRepo || undefined);
     setEnvironments(envRows);
     const nextEnv =
       route.env && envRows.some((environment) => environment.slug === route.env)
@@ -335,19 +364,19 @@ export function App() {
     setSelectedEnv(nextEnv);
 
     if (nextEnv) {
-      await loadEnvironmentData(nextProject, nextEnv, activeToken, nextProjectRole);
+      await loadEnvironmentData(nextProject, nextEnv, activeToken, nextProjectRole, nextRepo);
       if (route.view !== "settings") {
         window.history.replaceState(
           {},
           "",
-          pathFor(route.view, nextProject, nextEnv, route.secret),
+          pathFor(route.view, nextProject, nextEnv, route.secret, nextRepo),
         );
       }
     } else {
       setSecrets([]);
       setCommits([]);
       if (route.view !== "settings") {
-        window.history.replaceState({}, "", pathFor("secrets", nextProject, "", ""));
+        window.history.replaceState({}, "", pathFor("secrets", nextProject, "", "", nextRepo));
       }
     }
   }
@@ -357,6 +386,7 @@ export function App() {
     env: string,
     activeToken = token,
     roleOverride?: Member["role"],
+    repoOverride = selectedRepo,
   ) {
     const projectRole = roleOverride ?? projects.find((row) => row.slug === project)?.role;
     if (!activeToken || !project || !env || !projectRole || !readSecretRoles.has(projectRole)) {
@@ -365,8 +395,8 @@ export function App() {
       return;
     }
     const [secretRows, commitRows] = await Promise.all([
-      client.secrets(activeToken, project, env),
-      client.commits(activeToken, project, env),
+      client.secrets(activeToken, project, env, repoOverride || undefined),
+      client.commits(activeToken, project, env, repoOverride || undefined),
     ]);
     setSecrets(secretRows);
     setCommits(commitRows);
@@ -376,12 +406,29 @@ export function App() {
     }
   }
 
-  async function loadEnvironments(project: string, activeToken = token) {
+  async function loadRepositories(project: string, activeToken = token) {
+    if (!activeToken || !project) {
+      setRepositories([]);
+      setSelectedRepo("");
+      return "";
+    }
+    const rows = await client.repositories(activeToken, project);
+    setRepositories(rows);
+    const route = readRoute();
+    const nextRepo =
+      route.project === project && route.repo && rows.some((row) => row.slug === route.repo)
+        ? route.repo
+        : rows.find((row) => row.slug === selectedRepo)?.slug ?? rows[0]?.slug ?? "";
+    setSelectedRepo(nextRepo);
+    return nextRepo;
+  }
+
+  async function loadEnvironments(project: string, activeToken = token, repo = selectedRepo) {
     if (!activeToken || !project) {
       setEnvironments([]);
       return;
     }
-    const rows = await client.environments(activeToken, project);
+    const rows = await client.environments(activeToken, project, repo || undefined);
     setEnvironments(rows);
     const nextEnv = rows.find((row) => row.slug === selectedEnv)?.slug ?? rows[0]?.slug ?? "";
     setSelectedEnv(nextEnv);
@@ -396,7 +443,7 @@ export function App() {
       window.history.replaceState(
         {},
         "",
-        pathFor(route.view, project, nextEnv, route.secret || selectedSecret),
+        pathFor(route.view, project, nextEnv, route.secret || selectedSecret, repo),
       );
     }
   }
@@ -426,6 +473,9 @@ export function App() {
       if (route.project) {
         setSelectedProject(route.project);
       }
+      if (route.repo) {
+        setSelectedRepo(route.repo);
+      }
       if (route.env) {
         setSelectedEnv(route.env);
       }
@@ -451,13 +501,27 @@ export function App() {
 
   useEffect(() => {
     if (!selectedProject) {
+      setRepositories([]);
       setEnvironments([]);
       setSecrets([]);
       return;
     }
-    guarded(() => loadEnvironments(selectedProject));
+    guarded(async () => {
+      const repo = await loadRepositories(selectedProject);
+      await loadEnvironments(selectedProject, token, repo);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedProject]);
+
+  useEffect(() => {
+    if (!selectedProject || !selectedRepo) {
+      setEnvironments([]);
+      setSecrets([]);
+      return;
+    }
+    guarded(() => loadEnvironments(selectedProject, token, selectedRepo));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedRepo]);
 
   useEffect(() => {
     if (!selectedProject || !selectedEnv) {
@@ -467,7 +531,7 @@ export function App() {
     }
     guarded(() => loadEnvironmentData(selectedProject, selectedEnv));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedProject, selectedEnv, projects]);
+  }, [selectedProject, selectedRepo, selectedEnv, projects]);
 
   useEffect(() => {
     if (view === "members" && token && selectedProject) {
@@ -495,18 +559,32 @@ export function App() {
         setCompareTarget(target);
         guarded(async () =>
           setEnvironmentCompare(
-            await client.compareEnvironments(token, selectedProject, selectedEnv, target),
+            await client.compareEnvironments(
+              token,
+              selectedProject,
+              selectedEnv,
+              target,
+              selectedRepo || undefined,
+            ),
           ),
         );
       }
     }
     if (view === "history" && token && selectedProject && selectedEnv && selectedSecret) {
       guarded(async () =>
-        setHistory(await client.history(token, selectedProject, selectedEnv, selectedSecret)),
+        setHistory(
+          await client.history(
+            token,
+            selectedProject,
+            selectedEnv,
+            selectedSecret,
+            selectedRepo || undefined,
+          ),
+        ),
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, selectedProject, selectedEnv, selectedSecret, compareTarget, environments]);
+  }, [view, selectedProject, selectedRepo, selectedEnv, selectedSecret, compareTarget, environments]);
 
   useEffect(() => {
     return () => {
@@ -555,7 +633,26 @@ export function App() {
       setProjectName("");
       setProjectSlug("");
       await loadProjects(token);
-      navigateTo("secrets", project.slug, "", "");
+      navigateTo("secrets", project.slug, "", "", "");
+    });
+  }
+
+  async function createRepository(event: FormEvent) {
+    event.preventDefault();
+    await guarded(async () => {
+      if (!token || !selectedProject) return;
+      const repo = await client.createRepository(token, selectedProject, {
+        name: repoName,
+        slug: normalizeSlug(repoSlug, repoName),
+      });
+      setRepoName("");
+      setRepoSlug("");
+      setRepositories(await client.repositories(token, selectedProject));
+      setSelectedRepo(repo.slug);
+      setSelectedEnv("");
+      setSecrets([]);
+      setCommits([]);
+      navigateTo("secrets", selectedProject, "", "", repo.slug);
     });
   }
 
@@ -563,14 +660,19 @@ export function App() {
     event.preventDefault();
     await guarded(async () => {
       if (!token || !selectedProject) return;
-      const environment = await client.createEnvironment(token, selectedProject, {
-        name: envName,
-        slug: normalizeSlug(envSlug, envName),
-      });
+      const environment = await client.createEnvironment(
+        token,
+        selectedProject,
+        {
+          name: envName,
+          slug: normalizeSlug(envSlug, envName),
+        },
+        selectedRepo || undefined,
+      );
       setEnvName("");
       setEnvSlug("");
-      await loadEnvironments(selectedProject, token);
-      navigateTo("secrets", selectedProject, environment.slug, "");
+      await loadEnvironments(selectedProject, token, selectedRepo);
+      navigateTo("secrets", selectedProject, environment.slug, "", selectedRepo);
     });
   }
 
@@ -592,12 +694,17 @@ export function App() {
   async function removeEnvironment(environment: Environment) {
     await guarded(async () => {
       if (!token || !selectedProject) return;
-      await client.deleteEnvironment(token, selectedProject, environment.slug);
+      await client.deleteEnvironment(
+        token,
+        selectedProject,
+        environment.slug,
+        selectedRepo || undefined,
+      );
       setSecrets([]);
       setCommits([]);
       setHistory([]);
       setSelectedSecret("");
-      const rows = await client.environments(token, selectedProject);
+      const rows = await client.environments(token, selectedProject, selectedRepo || undefined);
       setEnvironments(rows);
       const preservedEnv =
         selectedEnv !== environment.slug && rows.some((row) => row.slug === selectedEnv)
@@ -607,9 +714,9 @@ export function App() {
       setSelectedEnv(nextEnv);
       if (nextEnv) {
         await loadEnvironmentData(selectedProject, nextEnv, token);
-        navigateTo("secrets", selectedProject, nextEnv, "");
+        navigateTo("secrets", selectedProject, nextEnv, "", selectedRepo);
       } else {
-        window.history.replaceState({}, "", pathFor("secrets", selectedProject, "", ""));
+        window.history.replaceState({}, "", pathFor("secrets", selectedProject, "", "", selectedRepo));
       }
     });
   }
@@ -634,7 +741,7 @@ export function App() {
         key: secretKey,
         value: secretValue,
         message: secretMessage || undefined,
-      });
+      }, selectedRepo || undefined);
       setSecretKey("");
       setSecretValue("");
       setSecretMessage("");
@@ -674,12 +781,18 @@ export function App() {
       const changed = await client.bulkWriteSecrets(token, selectedProject, selectedEnv, {
         secrets: parsed.entries,
         message: dotenvMessage || undefined,
-      });
+      }, selectedRepo || undefined);
       setDotenvText("");
       setImportPreview(null);
       setImportResult(`Imported ${changed.length} secrets.`);
       await loadEnvironmentData(selectedProject, selectedEnv, token);
-      navigateTo("secrets", selectedProject, selectedEnv, changed[0]?.key ?? selectedSecret);
+      navigateTo(
+        "secrets",
+        selectedProject,
+        selectedEnv,
+        changed[0]?.key ?? selectedSecret,
+        selectedRepo,
+      );
     });
   }
 
@@ -698,7 +811,7 @@ export function App() {
       setImportPreview(
         await client.importPreview(token, selectedProject, selectedEnv, {
           secrets: parsed.entries,
-        }),
+        }, selectedRepo || undefined),
       );
     });
   }
@@ -728,7 +841,7 @@ export function App() {
   async function removeSecret(key: string) {
     await guarded(async () => {
       if (!token || !selectedProject || !selectedEnv) return;
-      await client.deleteSecret(token, selectedProject, selectedEnv, key);
+      await client.deleteSecret(token, selectedProject, selectedEnv, key, selectedRepo || undefined);
       await loadEnvironmentData(selectedProject, selectedEnv, token);
       if (selectedSecret === key) {
         setSelectedSecret("");
@@ -771,12 +884,19 @@ export function App() {
           mode: syncMode,
           message: syncMessage.trim() || undefined,
         },
+        selectedRepo || undefined,
       );
       setSyncMessage("");
       setSelectedCommit(await client.commit(token, selectedProject, commit.id));
       await loadEnvironmentData(selectedProject, selectedEnv, token);
       setEnvironmentCompare(
-        await client.compareEnvironments(token, selectedProject, selectedEnv, compareTarget),
+        await client.compareEnvironments(
+          token,
+          selectedProject,
+          selectedEnv,
+          compareTarget,
+          selectedRepo || undefined,
+        ),
       );
     });
   }
@@ -788,7 +908,7 @@ export function App() {
       setInviteToken("");
       window.history.replaceState({}, "", pathFor("secrets", project.slug, ""));
       await hydrateWorkspace(token);
-      navigateTo("secrets", project.slug);
+      navigateTo("secrets", project.slug, "", "", "");
     });
   }
 
@@ -1120,7 +1240,7 @@ export function App() {
               >
                 <button
                   className="nav-row"
-                  onClick={() => navigateTo("secrets", project.slug, "", "")}
+                  onClick={() => navigateTo("secrets", project.slug, "", "", "")}
                   type="button"
                 >
                   <Fingerprint size={16} />
@@ -1154,6 +1274,34 @@ export function App() {
         </section>
 
         <section className="sidebar-section">
+          <div className="section-title">Repos</div>
+          <div className="env-tabs">
+            {repositories.map((repo) => (
+              <span
+                key={repo.id}
+                className={repo.slug === selectedRepo ? "env-pill-wrap active" : "env-pill-wrap"}
+              >
+                <button
+                  className={repo.slug === selectedRepo ? "pill active" : "pill"}
+                  onClick={() =>
+                    navigateTo(
+                      view === "members" || view === "project-settings" ? "secrets" : view,
+                      selectedProject,
+                      "",
+                      "",
+                      repo.slug,
+                    )
+                  }
+                  type="button"
+                >
+                  {repo.slug}
+                </button>
+              </span>
+            ))}
+          </div>
+        </section>
+
+        <section className="sidebar-section">
           <div className="section-title">Environments</div>
           <div className="env-tabs">
             {environments.map((environment) => (
@@ -1168,6 +1316,8 @@ export function App() {
                       view === "members" || view === "project-settings" ? "secrets" : view,
                       selectedProject,
                       environment.slug,
+                      selectedSecret,
+                      selectedRepo,
                     )
                   }
                   type="button"
@@ -1197,7 +1347,7 @@ export function App() {
             <p className="breadcrumb">
               {view === "settings"
                 ? currentUser?.email ?? "account"
-                : `${activeProject?.slug ?? "no-project"}${activeEnv ? ` / ${activeEnv.slug}` : ""}`}
+                : `${activeProject?.slug ?? "no-project"}${activeRepo ? ` / ${activeRepo.slug}` : ""}${activeEnv ? ` / ${activeEnv.slug}` : ""}`}
             </p>
             <h2>{view === "settings" ? "Account settings" : activeProject?.name ?? "Create a project"}</h2>
           </div>
@@ -2096,8 +2246,57 @@ export function App() {
               <div className="settings-divider"></div>
 
               <div className="panel-title">
+                <Fingerprint size={17} />
+                Repos
+              </div>
+              <form onSubmit={createRepository} className="detail-form compact-settings-form">
+                <label>
+                  Name
+                  <input
+                    value={repoName}
+                    onChange={(event) => {
+                      setRepoName(event.target.value);
+                      setRepoSlug(slugify(event.target.value));
+                    }}
+                    placeholder="Backend"
+                    required
+                  />
+                </label>
+                <label>
+                  Slug
+                  <input
+                    value={repoSlug}
+                    onChange={(event) => setRepoSlug(event.target.value)}
+                    placeholder="backend"
+                    required
+                  />
+                </label>
+                <button className="compact-button" disabled={busy}>
+                  <Plus size={15} />
+                  Add repo
+                </button>
+              </form>
+
+              <div className="settings-list">
+                {repositories.map((repo) => (
+                  <article key={repo.id} className="settings-row">
+                    <div>
+                      <strong>{repo.name}</strong>
+                      <span>{repo.slug}</span>
+                    </div>
+                    <span className={repo.slug === selectedRepo ? "role-chip developer" : "role-chip viewer"}>
+                      {repo.slug === selectedRepo ? "active" : "repo"}
+                    </span>
+                  </article>
+                ))}
+                {repositories.length === 0 && <div className="notice muted">No repos yet.</div>}
+              </div>
+
+              <div className="settings-divider"></div>
+
+              <div className="panel-title">
                 <KeyRound size={17} />
-                Environments
+                Environments{activeRepo ? ` · ${activeRepo.slug}` : ""}
               </div>
               <form onSubmit={createEnvironment} className="detail-form compact-settings-form">
                 <label>

@@ -13,6 +13,14 @@ export type Environment = {
   id: string;
   name: string;
   slug: string;
+  repo_slug: string | null;
+  created_at: string;
+};
+
+export type Repository = {
+  id: string;
+  name: string;
+  slug: string;
   created_at: string;
 };
 
@@ -207,6 +215,24 @@ async function api<T>(path: string, token: string | null, init: RequestInit = {}
   return response.json() as Promise<T>;
 }
 
+function envBase(project: string, env: string, repo?: string) {
+  return repo
+    ? `/projects/${project}/repos/${repo}/environments/${env}`
+    : `/projects/${project}/environments/${env}`;
+}
+
+function envCollection(project: string, repo?: string) {
+  return repo ? `/projects/${project}/repos/${repo}/environments` : `/projects/${project}/environments`;
+}
+
+function commitQuery(env?: string, repo?: string) {
+  const query = new URLSearchParams({
+    ...(env ? { env } : {}),
+    ...(repo ? { repo } : {}),
+  }).toString();
+  return query ? `?${query}` : "";
+}
+
 export const client = {
   register: (email: string, password: string) =>
     api<{ id: string; email: string }>("/auth/register", null, {
@@ -267,26 +293,39 @@ export const client = {
     api<void>(`/projects/${project}`, token, {
       method: "DELETE",
     }),
-  environments: (token: string, project: string) =>
-    api<Environment[]>(`/projects/${project}/environments`, token),
-  createEnvironment: (token: string, project: string, body: { name: string; slug: string }) =>
-    api<Environment>(`/projects/${project}/environments`, token, {
+  repositories: (token: string, project: string) =>
+    api<Repository[]>(`/projects/${project}/repos`, token),
+  createRepository: (token: string, project: string, body: { name: string; slug: string }) =>
+    api<Repository>(`/projects/${project}/repos`, token, {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  deleteEnvironment: (token: string, project: string, env: string) =>
-    api<void>(`/projects/${project}/environments/${env}`, token, {
+  environments: (token: string, project: string, repo?: string) =>
+    api<Environment[]>(envCollection(project, repo), token),
+  createEnvironment: (
+    token: string,
+    project: string,
+    body: { name: string; slug: string },
+    repo?: string,
+  ) =>
+    api<Environment>(envCollection(project, repo), token, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteEnvironment: (token: string, project: string, env: string, repo?: string) =>
+    api<void>(envBase(project, env, repo), token, {
       method: "DELETE",
     }),
-  secrets: (token: string, project: string, env: string) =>
-    api<Secret[]>(`/projects/${project}/environments/${env}/secrets`, token),
+  secrets: (token: string, project: string, env: string, repo?: string) =>
+    api<Secret[]>(`${envBase(project, env, repo)}/secrets`, token),
   writeSecret: (
     token: string,
     project: string,
     env: string,
     body: { key: string; value: string; message?: string },
+    repo?: string,
   ) =>
-    api<Secret>(`/projects/${project}/environments/${env}/secrets`, token, {
+    api<Secret>(`${envBase(project, env, repo)}/secrets`, token, {
       method: "PUT",
       body: JSON.stringify(body),
     }),
@@ -295,8 +334,9 @@ export const client = {
     project: string,
     env: string,
     body: { secrets: Array<{ key: string; value: string }>; message?: string },
+    repo?: string,
   ) =>
-    api<Secret[]>(`/projects/${project}/environments/${env}/secrets/bulk`, token, {
+    api<Secret[]>(`${envBase(project, env, repo)}/secrets/bulk`, token, {
       method: "PUT",
       body: JSON.stringify(body),
     }),
@@ -305,35 +345,42 @@ export const client = {
     project: string,
     env: string,
     body: { secrets: Array<{ key: string; value: string }> },
+    repo?: string,
   ) =>
-    api<ImportPreview>(`/projects/${project}/environments/${env}/secrets/import-preview`, token, {
+    api<ImportPreview>(`${envBase(project, env, repo)}/secrets/import-preview`, token, {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  compareEnvironments: (token: string, project: string, source: string, target: string) =>
-    api<EnvironmentCompare>(`/projects/${project}/environments/${source}/compare/${target}`, token),
+  compareEnvironments: (
+    token: string,
+    project: string,
+    source: string,
+    target: string,
+    repo?: string,
+  ) => api<EnvironmentCompare>(`${envBase(project, source, repo)}/compare/${target}`, token),
   syncEnvironment: (
     token: string,
     project: string,
     source: string,
     target: string,
     body: { mode: EnvironmentSyncMode; message?: string },
+    repo?: string,
   ) =>
-    api<Commit>(`/projects/${project}/environments/${source}/sync/${target}`, token, {
+    api<Commit>(`${envBase(project, source, repo)}/sync/${target}`, token, {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  deleteSecret: (token: string, project: string, env: string, key: string) =>
-    api<void>(`/projects/${project}/environments/${env}/secrets/${key}`, token, {
+  deleteSecret: (token: string, project: string, env: string, key: string, repo?: string) =>
+    api<void>(`${envBase(project, env, repo)}/secrets/${key}`, token, {
       method: "DELETE",
     }),
-  history: (token: string, project: string, env: string, key: string) =>
+  history: (token: string, project: string, env: string, key: string, repo?: string) =>
     api<SecretRevision[]>(
-      `/projects/${project}/environments/${env}/secrets/${encodeURIComponent(key)}/history`,
+      `${envBase(project, env, repo)}/secrets/${encodeURIComponent(key)}/history`,
       token,
     ),
-  commits: (token: string, project: string, env?: string) =>
-    api<Commit[]>(`/projects/${project}/commits${env ? `?env=${env}` : ""}`, token),
+  commits: (token: string, project: string, env?: string, repo?: string) =>
+    api<Commit[]>(`/projects/${project}/commits${commitQuery(env, repo)}`, token),
   commit: (token: string, project: string, commitId: string) =>
     api<CommitDetail>(`/projects/${project}/commits/${commitId}`, token),
   revertCommit: (token: string, project: string, commitId: string) =>

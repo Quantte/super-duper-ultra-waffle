@@ -30,6 +30,7 @@ class Project(Base):
     )
 
     members = relationship("ProjectMember", back_populates="project", cascade="all, delete-orphan")
+    repos = relationship("ProjectRepo", back_populates="project", cascade="all, delete-orphan")
     environments = relationship(
         "Environment", back_populates="project", cascade="all, delete-orphan"
     )
@@ -86,3 +87,21 @@ class ProjectInvitation(Base):
 
     project = relationship("Project", back_populates="invitations")
     created_by = relationship("User")
+
+
+class ProjectRepo(Base):
+    __tablename__ = "project_repos"
+    __table_args__ = (UniqueConstraint("project_id", "slug", name="uq_project_repo_slug"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    slug: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    project = relationship("Project", back_populates="repos")
+    environments = relationship("Environment", back_populates="repo", cascade="all, delete-orphan")

@@ -5,7 +5,7 @@ from sqlalchemy.orm import selectinload
 from app.api.deps import CurrentUser, DbSession
 from app.core.security import decrypt_secret
 from app.models.environment import Environment
-from app.models.project import Project
+from app.models.project import Project, ProjectRepo
 from app.models.required_secret import RequiredSecret
 from app.models.secret import Secret, SecretCommit, SecretRevision, SecretRevisionAction
 from app.models.user import User
@@ -106,12 +106,17 @@ def _commit_response(
     )
 
 
-def _environment_or_404(db: DbSession, project_id: str, env_slug: str) -> Environment:
-    environment = db.scalar(
-        select(Environment).where(
-            Environment.project_id == project_id, Environment.slug == env_slug
-        )
+def _environment_or_404(
+    db: DbSession, project_id: str, env_slug: str, repo_slug: str | None = None
+) -> Environment:
+    statement = select(Environment).where(
+        Environment.project_id == project_id, Environment.slug == env_slug
     )
+    if repo_slug is not None:
+        statement = statement.join(ProjectRepo, ProjectRepo.id == Environment.repo_id).where(
+            ProjectRepo.slug == repo_slug
+        )
+    environment = db.scalar(statement.order_by(Environment.created_at.asc()).limit(1))
     if environment is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Environment not found")
     return environment
@@ -150,6 +155,11 @@ def _required_keys(db: DbSession, project: Project) -> set[str]:
 
 
 @router.put(
+    "/{project_slug}/repos/{repo_slug}/environments/{env_slug}/secrets",
+    response_model=SecretResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+@router.put(
     "/{project_slug}/environments/{env_slug}/secrets",
     response_model=SecretResponse,
     status_code=status.HTTP_201_CREATED,
@@ -160,10 +170,11 @@ def upsert_secret(
     payload: SecretWrite,
     db: DbSession,
     current_user: CurrentUser,
+    repo_slug: str | None = None,
 ) -> SecretResponse:
     project = get_project_by_slug(db, project_slug)
     require_role(db, project, current_user, WRITE_SECRET_ROLES)
-    environment = _environment_or_404(db, project.id, env_slug)
+    environment = _environment_or_404(db, project.id, env_slug, repo_slug)
 
     secret = write_secret(
         db, environment, current_user, payload.key, payload.value, payload.message
@@ -179,16 +190,21 @@ def upsert_secret(
     )
 
 
+@router.get(
+    "/{project_slug}/repos/{repo_slug}/environments/{env_slug}/secrets",
+    response_model=list[SecretResponse],
+)
 @router.get("/{project_slug}/environments/{env_slug}/secrets", response_model=list[SecretResponse])
 def list_secrets(
     project_slug: str,
     env_slug: str,
     db: DbSession,
     current_user: CurrentUser,
+    repo_slug: str | None = None,
 ) -> list[SecretResponse]:
     project = get_project_by_slug(db, project_slug)
     require_role(db, project, current_user, READ_SECRET_ROLES)
-    environment = _environment_or_404(db, project.id, env_slug)
+    environment = _environment_or_404(db, project.id, env_slug, repo_slug)
 
     secrets = db.scalars(
         select(Secret)
@@ -208,6 +224,11 @@ def list_secrets(
 
 
 @router.put(
+    "/{project_slug}/repos/{repo_slug}/environments/{env_slug}/secrets/bulk",
+    response_model=list[SecretResponse],
+    status_code=status.HTTP_201_CREATED,
+)
+@router.put(
     "/{project_slug}/environments/{env_slug}/secrets/bulk",
     response_model=list[SecretResponse],
     status_code=status.HTTP_201_CREATED,
@@ -218,10 +239,11 @@ def bulk_upsert_secrets(
     payload: SecretBulkWrite,
     db: DbSession,
     current_user: CurrentUser,
+    repo_slug: str | None = None,
 ) -> list[SecretResponse]:
     project = get_project_by_slug(db, project_slug)
     require_role(db, project, current_user, WRITE_SECRET_ROLES)
-    environment = _environment_or_404(db, project.id, env_slug)
+    environment = _environment_or_404(db, project.id, env_slug, repo_slug)
 
     values = {secret.key: secret.value for secret in payload.secrets}
     changed = write_many_secrets(db, environment, current_user, values, payload.message)
@@ -252,6 +274,10 @@ def bulk_upsert_secrets(
 
 
 @router.post(
+    "/{project_slug}/repos/{repo_slug}/environments/{env_slug}/secrets/import-preview",
+    response_model=ImportPreviewResponse,
+)
+@router.post(
     "/{project_slug}/environments/{env_slug}/secrets/import-preview",
     response_model=ImportPreviewResponse,
 )
@@ -261,10 +287,11 @@ def preview_secret_import(
     payload: SecretImportPreview,
     db: DbSession,
     current_user: CurrentUser,
+    repo_slug: str | None = None,
 ) -> ImportPreviewResponse:
     project = get_project_by_slug(db, project_slug)
     require_role(db, project, current_user, READ_SECRET_ROLES)
-    environment = _environment_or_404(db, project.id, env_slug)
+    environment = _environment_or_404(db, project.id, env_slug, repo_slug)
     current = _active_secret_values(db, environment)
     rows: list[ImportPreviewRow] = []
     for secret in payload.secrets:
@@ -292,6 +319,10 @@ def preview_secret_import(
 
 
 @router.get(
+    "/{project_slug}/repos/{repo_slug}/environments/{source_env}/compare/{target_env}",
+    response_model=EnvironmentCompareResponse,
+)
+@router.get(
     "/{project_slug}/environments/{source_env}/compare/{target_env}",
     response_model=EnvironmentCompareResponse,
 )
@@ -301,11 +332,12 @@ def compare_environments(
     target_env: str,
     db: DbSession,
     current_user: CurrentUser,
+    repo_slug: str | None = None,
 ) -> EnvironmentCompareResponse:
     project = get_project_by_slug(db, project_slug)
     require_role(db, project, current_user, READ_SECRET_ROLES)
-    source = _environment_or_404(db, project.id, source_env)
-    target = _environment_or_404(db, project.id, target_env)
+    source = _environment_or_404(db, project.id, source_env, repo_slug)
+    target = _environment_or_404(db, project.id, target_env, repo_slug)
     source_values = _active_secret_values(db, source)
     target_values = _active_secret_values(db, target)
     required = _required_keys(db, project)
@@ -341,6 +373,10 @@ def compare_environments(
 
 
 @router.post(
+    "/{project_slug}/repos/{repo_slug}/environments/{source_env}/sync/{target_env}",
+    response_model=CommitResponse,
+)
+@router.post(
     "/{project_slug}/environments/{source_env}/sync/{target_env}",
     response_model=CommitResponse,
 )
@@ -351,6 +387,7 @@ def sync_environment(
     payload: EnvironmentSyncRequest,
     db: DbSession,
     current_user: CurrentUser,
+    repo_slug: str | None = None,
 ) -> CommitResponse:
     project = get_project_by_slug(db, project_slug)
     require_role(db, project, current_user, WRITE_SECRET_ROLES)
@@ -360,8 +397,8 @@ def sync_environment(
             detail="Source and target environments must be different",
         )
 
-    source = _environment_or_404(db, project.id, source_env)
-    target = _environment_or_404(db, project.id, target_env)
+    source = _environment_or_404(db, project.id, source_env, repo_slug)
+    target = _environment_or_404(db, project.id, target_env, repo_slug)
     source_values = _active_secret_values(db, source)
     target_values = _active_secret_values(db, target)
 
@@ -405,6 +442,10 @@ def sync_environment(
 
 
 @router.get(
+    "/{project_slug}/repos/{repo_slug}/environments/{env_slug}/secrets/{key}/history",
+    response_model=list[SecretRevisionResponse],
+)
+@router.get(
     "/{project_slug}/environments/{env_slug}/secrets/{key}/history",
     response_model=list[SecretRevisionResponse],
 )
@@ -414,10 +455,11 @@ def secret_history(
     key: str,
     db: DbSession,
     current_user: CurrentUser,
+    repo_slug: str | None = None,
 ) -> list[SecretRevisionResponse]:
     project = get_project_by_slug(db, project_slug)
     require_role(db, project, current_user, READ_SECRET_ROLES)
-    environment = _environment_or_404(db, project.id, env_slug)
+    environment = _environment_or_404(db, project.id, env_slug, repo_slug)
     secret = db.scalar(
         select(Secret).where(Secret.environment_id == environment.id, Secret.key == key)
     )
@@ -447,6 +489,10 @@ def secret_history(
     ]
 
 
+@router.delete(
+    "/{project_slug}/repos/{repo_slug}/environments/{env_slug}/secrets/{key}",
+    status_code=204,
+)
 @router.delete("/{project_slug}/environments/{env_slug}/secrets/{key}", status_code=204)
 def remove_secret(
     project_slug: str,
@@ -455,10 +501,11 @@ def remove_secret(
     db: DbSession,
     current_user: CurrentUser,
     message: str | None = Query(default=None, max_length=240),
+    repo_slug: str | None = None,
 ) -> Response:
     project = get_project_by_slug(db, project_slug)
     require_role(db, project, current_user, WRITE_SECRET_ROLES)
-    environment = _environment_or_404(db, project.id, env_slug)
+    environment = _environment_or_404(db, project.id, env_slug, repo_slug)
     secret = _secret_or_404(db, environment.id, key)
     latest = latest_revision(db, secret)
     if latest is None:
@@ -476,6 +523,7 @@ def list_commits(
     db: DbSession,
     current_user: CurrentUser,
     env: str | None = None,
+    repo: str | None = None,
 ) -> list[CommitResponse]:
     project = get_project_by_slug(db, project_slug)
     require_role(db, project, current_user, READ_SECRET_ROLES)
@@ -488,6 +536,10 @@ def list_commits(
     )
     if env is not None:
         statement = statement.where(Environment.slug == env)
+    if repo is not None:
+        statement = statement.join(ProjectRepo, ProjectRepo.id == Environment.repo_id).where(
+            ProjectRepo.slug == repo
+        )
 
     rows = db.execute(statement).all()
     return [_commit_response(db, commit, environment, user) for commit, environment, user in rows]

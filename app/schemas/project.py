@@ -26,6 +26,24 @@ class ProjectResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class RepoCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    slug: str = Field(
+        min_length=1,
+        max_length=80,
+        pattern=r"^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$",
+    )
+
+
+class RepoResponse(BaseModel):
+    id: str
+    name: str
+    slug: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
 class EnvironmentCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     slug: str = Field(
@@ -39,6 +57,7 @@ class EnvironmentResponse(BaseModel):
     id: str
     name: str
     slug: str
+    repo_slug: str | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
